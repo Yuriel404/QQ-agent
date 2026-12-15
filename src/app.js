@@ -1496,7 +1496,7 @@ export function createApp({ log = console.log, onGeneratedConsoleToken } = {}) {
     }, 45_000);
     loginInfoTimer.unref();
     if (getConfig().proactive?.enabled) orchestrator.startProactiveLoop();
-    orchestrator.startReminderLoop();   // 提醒（闹钟）调度：到点往群里发提醒
+    orchestrator.startReminderLoop();   // 到点唤醒提醒所属会话
     log(`控制台已就绪（监听 ${consoleAccess.host}，端口 ${port}）`);
     log(`OneBot（SnowLuma）: ws=${getConfig().snowluma?.wsUrl} http=${getConfig().snowluma?.httpUrl}`);
     log(`模型: ${getConfig().api.model || '（未设置，请在设置里选择）'} @ ${getConfig().api.baseUrl}`);

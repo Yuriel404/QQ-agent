@@ -31,6 +31,11 @@ export class ReminderStore {
     this.reminders = load();
   }
 
+  #replace(updated) {
+    save(updated);
+    this.reminders = updated;
+  }
+
   /** 新增一条提醒。返回该提醒。 */
   add({ chatKey, text, dueAt, createdBy = '' }) {
     const entry = {
@@ -42,8 +47,7 @@ export class ReminderStore {
       createdBy: String(createdBy ?? ''),
       fired: false
     };
-    this.reminders.push(entry);
-    save(this.reminders);
+    this.#replace([...this.reminders, entry]);
     return entry;
   }
 
@@ -61,23 +65,30 @@ export class ReminderStore {
 
   /** 标记一条提醒已触发（落盘）。 */
   markFired(id) {
-    const r = this.reminders.find((x) => x.id === id);
-    if (!r) return false;
-    r.fired = true;
-    r.firedAt = Date.now();
-    save(this.reminders);
+    return this.markFiredBatch([id]);
+  }
+
+  /** 在执行模型动作前一次性确认本轮已交付的提醒。 */
+  markFiredBatch(ids) {
+    const selected = new Set(ids);
+    const now = Date.now();
+    let count = 0;
+    const updated = this.reminders.map((r) => {
+      if (r.fired || !selected.has(r.id)) return r;
+      count++;
+      return { ...r, fired: true, firedAt: now };
+    });
+    if (!count || count !== selected.size) return false;
+    this.#replace(updated);
     return true;
   }
 
   /** 从指定会话取消提醒。管理端可省略 chatKey。 */
   cancel(id, chatKey = null) {
-    const before = this.reminders.length;
-    this.reminders = this.reminders.filter((x) => x.id !== id || (chatKey !== null && x.chatKey !== chatKey));
-    if (this.reminders.length < before) {
-      save(this.reminders);
-      return true;
-    }
-    return false;
+    const remaining = this.reminders.filter((x) => x.fired || x.id !== id || (chatKey !== null && x.chatKey !== chatKey));
+    if (remaining.length === this.reminders.length) return false;
+    this.#replace(remaining);
+    return true;
   }
 
   /** 清理已触发很久的旧提醒（保留最近 200 条已触发的，防文件无限增长）。 */
@@ -85,8 +96,7 @@ export class ReminderStore {
     const fired = this.reminders.filter((r) => r.fired).sort((a, b) => (b.firedAt || 0) - (a.firedAt || 0));
     const pending = this.reminders.filter((r) => !r.fired);
     if (fired.length > 200) {
-      this.reminders = [...pending, ...fired.slice(0, 200)];
-      save(this.reminders);
+      this.#replace([...pending, ...fired.slice(0, 200)]);
     }
   }
 }

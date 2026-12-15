@@ -9,6 +9,7 @@
 // 同一会话（群/私聊）同时最多一个运行；运行期间新消息只写 JSON（未读），不叠加触发。
 // 不同会话之间并行，受 maxConcurrentRuns 全局限流。
 import { getConfig, storeConfigForChat } from './config.js';
+import { isAccessibleChat } from './chat-access.js';
 import { vendorOfConfig } from './model-prices.js';
 import { randInt } from './util.js';
 import { buildSystemPrompt, buildUserPrompt, resolveContextTier } from './prompt.js';
@@ -69,7 +70,6 @@ export class Orchestrator {
     this.proactiveTimer = null;
     this.aborted = false;
     this.reminderTimer = null;         // 提醒调度定时器
-    this.reminderFiring = new Set();   // 防止同一提醒并发触发
   }
 
   /**
@@ -125,6 +125,7 @@ export class Orchestrator {
     const s = this.sessions.current.get(id) || this.sessions.get(id);
     if (!s) return { ok: false, reason: '会话不存在' };
     if (s.status !== 'error') return { ok: false, reason: '只有失败的会话才能重试' };
+    if (s.reminderIds?.length) return { ok: false, reason: '定时提醒由调度器唤醒；尚未交付的提醒会自动重试。' };
     if (Array.isArray(s.sent) && s.sent.length > 0) return { ok: false, reason: '该会话已发出过消息，重试会导致重复发言' };
     if (this.runningChats.has(s.chatKey) || this.pendingWake.has(s.chatKey)) return { ok: false, reason: '该会话正在运行中' };
     // 把触发批重新标记为未读（消息本体一直在存档里，只是当初被 drain 置了已读）。
@@ -346,7 +347,7 @@ export class Orchestrator {
     finally { this.inFlight.delete(run); }
   }
 
-  async #wake(chatKey, { proactive = false, waitingSessionId = null, reuseSessionId = null, verified = false, selfMuted = null } = {}) {
+  async #wake(chatKey, { proactive = false, dueReminders = null, waitingSessionId = null, reuseSessionId = null, verified = false, selfMuted = null } = {}) {
     if (this.aborted) { if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted'); return; }
     if (this.paused && !proactive) { if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted'); return; }
     if (this.runningChats.has(chatKey)) return;
@@ -373,7 +374,7 @@ export class Orchestrator {
     }
 
     // 主动机会可能在异步查禁言期间与入站消息争同一个名额，让入站批优先。
-    if (this.runningChats.has(chatKey) || (proactive && (this.pendingWake.has(chatKey) ||
+    if (this.runningChats.has(chatKey) || ((proactive || dueReminders) && (this.pendingWake.has(chatKey) ||
         this.runningChats.size >= Math.max(1, Number(getConfig().maxConcurrentRuns) || 2)))) return;
 
     // ── 取走触发批 ──
@@ -391,7 +392,7 @@ export class Orchestrator {
     //       会话 + 【已读信息】为空 + 白烧一次 LLM 调用。）
     const cfgForJudge = getConfig();
     let triggerEntries = [];
-    if (!proactive) {
+    if (!proactive && !dueReminders) {
       const probe = this.store.peekUnread(chatKey, 500) || [];
       if (probe.length === 0 && waitingSessionId) {
         this.#finishWaiting(waitingSessionId, 'aborted');
@@ -478,7 +479,7 @@ export class Orchestrator {
         if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted');
         return; // 没有未读就不空跑
       }
-    } else {
+    } else if (proactive) {
       // 主动机会：不打扰、无触发批，只带状态
       this.store.markAllRead(chatKey); // 把可能的零星未读一并处理掉
     }
@@ -491,8 +492,8 @@ export class Orchestrator {
     // 判定输入相同（就是这批消息），结果一致；随机档不传 roll、重掷一次并
     // 固定在本次运行里，会话记录（session.contextReason）记录的就是这里的值。
     const cfgNow = getConfig();
-    const tierResult = proactive
-      ? { tier: 4, count: Math.max(0, Number(storeConfigForChat(chatKey).historyCount) || 80), reason: '主动机会（带历史）', shouldRespond: true }
+    const tierResult = proactive || dueReminders
+      ? { tier: 4, count: Math.max(0, Number(storeConfigForChat(chatKey).historyCount) || 80), reason: dueReminders ? '定时提醒' : '主动机会（带历史）', shouldRespond: true }
       : resolveContextTier({
         triggerEntries,
         selfNickname: cfgNow.persona?.selfNickname || this.onebot.selfNickname || '',
@@ -515,7 +516,7 @@ export class Orchestrator {
 
     // 触发摘要
     const first = triggerEntries[0];
-    const triggerSummary = proactive
+    const triggerSummary = dueReminders ? `定时提醒（${dueReminders.length} 条）` : proactive
       ? '主动机会（冷场开话题）'
       : (first ? `${first.senderName || first.senderId}：${String(first.text || '').slice(0, 40)}` : '');
 
@@ -551,6 +552,7 @@ export class Orchestrator {
       this.emit('session-start', { sessionId: session.id, chatKey, triggerSummary });
     }
     this.runningChats.add(chatKey);
+    if (dueReminders) session.reminderIds = dueReminders.map(r => r.id);
     this.activeRuns.set(chatKey, session.id);
     this.emit('chat-update', chatKey);
 
@@ -567,7 +569,7 @@ export class Orchestrator {
     try {
       for (let attempt = 1; attempt <= MAX_SESSION_ATTEMPTS; attempt++) {
         try {
-          await this.#runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, seq, contextLimit: effectiveTier.count, tierInfo: effectiveTier, activeTopic: activeState ? activeState.topic : null });
+          await this.#runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, dueReminders, seq, contextLimit: effectiveTier.count, tierInfo: effectiveTier, activeTopic: activeState ? activeState.topic : null });
           lastError = null;
           break;
         } catch (error) {
@@ -576,6 +578,7 @@ export class Orchestrator {
           const canRetry = attempt < MAX_SESSION_ATTEMPTS
             && isRetryableError(error)
             && sentCount === 0
+            && !session.remindersDelivered
             && !this.aborted && !this.sessionAbortMarks.has(session.id);
           if (!canRetry) break;
 
@@ -703,7 +706,7 @@ export class Orchestrator {
     });
   }
 
-  async #runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, seq, contextLimit = null, tierInfo = null, activeTopic = null }) {
+  async #runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, dueReminders, seq, contextLimit = null, tierInfo = null, activeTopic = null }) {
     const cfg = getConfig();
     // 开一轮新运行：清空回复安全网的候选草稿池（草稿只在"这一次运行"内有意义，
     // 跨运行留着会把上一次的句子当成这次可以发的原句）。
@@ -756,7 +759,7 @@ export class Orchestrator {
     }
 
     const systemPrompt = buildSystemPrompt({ skillContext });
-    const userPrompt = buildUserPrompt({
+    let userPrompt = buildUserPrompt({
       chatKey, kind, chatId, chatName,
       triggerEntries,
       store: this.store,
@@ -777,6 +780,11 @@ export class Orchestrator {
       session
     });
 
+    if (dueReminders) {
+      const items = dueReminders.map(r => ({ dueAt: new Date(r.dueAt).toISOString(), text: r.text }));
+      userPrompt += '\n\n【本会话的定时提醒已到期】\n' + JSON.stringify(items)
+        + '\n请结合聊天记录处理待办。如果约定了通知用户，用 send_message 自然地发出提醒；没有需要发给用户的内容时，可以直接 finish。';
+    }
     session.systemPrompt = systemPrompt;
     session.userPrompt = userPrompt;
     session.promptChars = systemPrompt.length + userPrompt.length;
@@ -898,7 +906,9 @@ export class Orchestrator {
       // 网络抖动/5xx/429 会自动重试（同一轮请求，messages 不变，幂等不重复发言）。
       // abortSignal：会话级中止时在途请求立即断开 —— isRetryableError 把
       // "中止"判为不可重试，chatCompletionWithRetry 不再打下一发，直接上抛。
+      if (dueReminders && !this.#checkReminderDelivery(session)) return;
       const response = await chatCompletionWithRetry({ messages, tools: openAiTools, skillContext, signal: abortSignal });
+      if (dueReminders && !this.#checkReminderDelivery(session, true)) return;
       // 后续工具轮次复用网关已接受的首帧或文字提示，避免把被拒的原图再次送入同一会话。
       if (response._acceptedMessages) messages = response._acceptedMessages;
       session.model = response.model || session.model;
@@ -1203,54 +1213,64 @@ export class Orchestrator {
   startReminderLoop() {
     this.stopReminderLoop();
     if (!this.reminders) return;
-    const tick = async () => {
+    const tick = () => {
       if (this.aborted) return;
-      try {
-        const dueList = this.reminders.due(Date.now());
-        for (const r of dueList) {
-          if (this.reminderFiring.has(r.id)) continue;
-          this.reminderFiring.add(r.id);
-          try {
-            // 发送成功后才标记 fired；失败保留未触发状态，下一轮重试。
-            // （反过来"先标记再发"会让 OneBot 断线/进程崩溃时的提醒永久丢失）
-            await this.#fireReminder(r);
-            this.reminders.markFired(r.id);
-          } catch (error) {
-            console.error('[reminder] 触发失败，将在下一轮重试:', error?.message ?? error);
-          } finally {
-            this.reminderFiring.delete(r.id);
-          }
-        }
-        if (dueList.length) this.reminders.prune();
-      } catch (error) {
-        console.error('[reminder] 调度出错:', error?.message ?? error);
-      }
-      this.reminderTimer = setTimeout(() => { tick().catch(() => {}); }, 20000);
+      this.reminderTimer = setTimeout(tick, 20000);
+      this.checkDueReminders().catch(error => console.error('[reminder] 调度出错:', error?.message ?? error));
     };
-    this.reminderTimer = setTimeout(() => { tick().catch(() => {}); }, 5000);   // 启动 5s 后第一次检查
+    this.reminderTimer = setTimeout(tick, 5000);
   }
 
   stopReminderLoop() {
     if (this.reminderTimer) { clearTimeout(this.reminderTimer); this.reminderTimer = null; }
   }
 
-  /** 触发一条提醒：往对应群/私聊发一条提醒消息（走正常发送管道，留档）。 */
-  async #fireReminder(r) {
-    const [kind, id] = String(r.chatKey || '').split(':');
-    if (!kind || !id) return;
-    const text = `⏰ 提醒：${r.text}`;
-    // 走统一发送管道（SendQueue）：与机器人发言共享限频 / 去重 / 超长切分 / CQ 转义，
-    // 并自带留档（appendSelf）。原先直接调 onebot.sendText 会绕过这四项 ——
-    // 表现为提醒与正常发言并发抢发、限频计数不到它、超长提醒被协议端截断。
-    // 失败必须向上抛，让调度循环保留未触发状态以便重试。
-    await this.sender.sendTextBatch(r.chatKey, [text]).then((result) => {
-      // 极端边界：同一会话 8 秒窗口内两条文本完全相同的提醒，第二条会被发送去重
-      // 拦下（sendTextBatch 正常返回但 deduped）。留个日志，别无声消失。
-      if (result?.sent?.some((s) => s?.deduped)) {
-        console.warn(`[reminder] 提醒文本与刚发送的内容完全相同，被去重跳过（${r.chatKey}）`);
+  // 在提交模型请求前、处理返回动作前核对。若在途被取消，不执行基于旧事项生成的动作，
+  // 合批中的其他待办仍保持待处理。首次模型响应成功后先确认送达，再允许产生副作用。
+  #checkReminderDelivery(session, acknowledge = false) {
+    const allowed = !this.aborted && !this.paused && this.onebot.connected &&
+      isAccessibleChat(session.chatKey, getConfig());
+    if (allowed) {
+      if (session.remindersDelivered) return true;
+      if (acknowledge) {
+        if (this.reminders.markFiredBatch(session.reminderIds)) {
+          session.remindersDelivered = true;
+          return true;
+        }
+      } else {
+        const pending = new Set(this.reminders.pending(session.chatKey).map(r => r.id));
+        if (session.reminderIds.every(id => pending.has(id))) return true;
       }
-    });
-    this.emit('chat-update', r.chatKey);
+    }
+    this.sessions.finish(session.id, 'aborted');
+    this.emit('session-end', { sessionId: session.id, chatKey: session.chatKey, status: 'aborted', sent: session.sent.length });
+    return false;
+  }
+
+  /** 同一聊天同时到期的提醒合成一个内部事件，交给现有 Agent 会话处理。 */
+  async checkDueReminders() {
+    if (!this.reminders || this.aborted || this.paused || !this.onebot.connected || !getConfig().api.model) return;
+    const chats = new Set(this.reminders.due().map(r => r.chatKey));
+    const runs = [];
+    for (const chatKey of chats) {
+      if (this.aborted || this.paused || !this.onebot.connected) break;
+      if (!isAccessibleChat(chatKey, getConfig())) continue;
+      const capacity = Math.max(1, Number(getConfig().maxConcurrentRuns) || 2);
+      if (this.runningChats.size >= capacity && runs.length) await Promise.all(runs.splice(0));
+      if (this.runningChats.size >= capacity) break;
+      if (this.pendingWake.has(chatKey) || this.runningChats.has(chatKey)) continue;
+      if (chatKey.startsWith('group:') && await this.#checkSelfMuted(chatKey)) continue;
+      // 异步检查期间可能收到新消息、取消提醒或更改白名单。wake 会再次检查会话与名额。
+      if (this.aborted || this.paused || !this.onebot.connected || !isAccessibleChat(chatKey, getConfig())) continue;
+      const dueReminders = this.reminders.pending(chatKey).filter(r => r.dueAt <= Date.now()).slice(0, 16);
+      if (dueReminders.length) {
+        runs.push(this.wake(chatKey, { dueReminders, selfMuted: false }).catch(error => {
+          console.error('[reminder] 会话唤醒失败:', error?.message ?? error);
+        }));
+      }
+    }
+    await Promise.all(runs);
+    if (chats.size) this.reminders.prune();
   }
 
   // ── 主动开话题 ─────────────────────────────────────────────────────────
@@ -1811,6 +1831,7 @@ export class Orchestrator {
     for (const sessionId of this.pendingSessions.values()) this.#finishWaiting(sessionId, 'aborted');
     this.pendingSessions.clear();
     this.stopProactiveLoop();
+    this.stopReminderLoop();
     await Promise.allSettled(this.inFlight);
   }
 

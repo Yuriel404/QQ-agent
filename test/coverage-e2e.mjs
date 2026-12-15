@@ -281,9 +281,7 @@ c.section('8. Skill 开关与工具联动');
 {
   let skillId = null;
   let skillToolIds = [];
-  // skills/ 与 plugins/ 是用户后装扩展的落点，可能为空（内置功能已收编核心）。
-  // 联动断言需要"带工具的已加载 Skill"；空目录时三条整体跳过（架构链路由
-  // skill-test 用注入的临时 Skill 锁定，不依赖磁盘上真有扩展）。
+  // 此组联动断言需要向模型注册工具的 Skill。video-frames 只提供核心调用的能力。
   {
     const probe = await request('GET', '/api/tools/availability');
     const skillToolCount = probe.data.tools.filter((t) => t.skillId).length;
@@ -347,11 +345,11 @@ c.section('8. Skill 开关与工具联动');
       for (const t of mine) assert.equal(t.enabled, true, `恢复后工具 ${t.id} 应可用`);
     });
     } else {
-      await c.check('空目录：无技能工具时架构仍健康', async () => {
+      await c.check('无技能工具时，技能摘要仍与已加载的扩展列表一致', async () => {
         const r = await request('GET', '/api/skills');
         assert.equal(r.status, 200);
-        assert.ok(Array.isArray(r.data.skills), '空目录下 skills 列表仍为数组');
-        assert.equal(r.data.summary.total, 0, '空目录下 total 应为 0');
+        assert.ok(Array.isArray(r.data.skills));
+        assert.equal(r.data.summary.total, r.data.skills.length);
       });
     }
   }
@@ -528,21 +526,97 @@ c.section('9. 工具 execute 行为');
     assert.ok(/内网|本机|拒绝|禁止/.test(String(r.content)), `应给出拒绝原因，实际：${r.content}`);
   });
 
-  await c.check('提醒走统一发送管道（同文本两次触发 → 被 SendQueue 去重，只发一条）', async () => {
-    // 判据说明：只有真正经过 SendQueue 才会命中 8 秒内容去重窗口；
-    // 旧实现直接调 onebot.sendText，两条一模一样的提醒会重复发出去。
+  await c.check('同一会话到期的待办唤醒一次，可静默结束；屏蔽会话的提醒不进入上下文', async () => {
+    const orch = app.orchestrator;
+    orch.stopReminderLoop();
     const before = onebotHttp.state.sends.length;
-    const due = Date.now() - 1000;
-    app.orchestrator.reminders.add({ chatKey: 'group:456', text: '覆盖测试提醒正文', dueAt: due });
-    app.orchestrator.reminders.add({ chatKey: 'group:456', text: '覆盖测试提醒正文', dueAt: due });
-    app.orchestrator.startReminderLoop();          // 重置 5s 计时，不必等 20s 的下一轮
-    await waitFor(() => onebotHttp.state.sends.length > before, 15000, '提醒发出');
-    await sleep(1200);                              // 给第二条留出去重判断的时间
-    const sentCount = onebotHttp.state.sends.length - before;
-    assert.equal(sentCount, 1, `同文本提醒应被去重成 1 条，实际发出 ${sentCount} 条`);
-    assert.ok(String(onebotHttp.state.sends.at(-1).body.message[0].data.text).includes('覆盖测试提醒正文'));
-    const archived = app.store.recent('group:456', { limit: 30 }).some((m) => String(m.text).includes('覆盖测试提醒正文'));
-    assert.ok(archived, '提醒应被留档（SendQueue 会 appendSelf）');
+    const start = llm.state.requests.length;
+    llm.state.script[start] = { toolCalls: [{ name: 'finish', args: { summary: '事项已完成' } }] };
+    for (const text of ['检查事项甲', '检查事项乙']) {
+      orch.reminders.add({ chatKey: 'group:456', text, dueAt: Date.now() - 1 });
+    }
+    const blocked = orch.reminders.add({ chatKey: 'group:999', text: '其他会话内部待办', dueAt: Date.now() - 1 });
+    orch.startReminderLoop();
+    await waitFor(() => !orch.reminders.due().some(r => r.chatKey === 'group:456'), 12000, '调度器向模型交付待办');
+    orch.stopReminderLoop();
+    await Promise.all([orch.checkDueReminders(), orch.checkDueReminders()]);
+    assert.equal(llm.state.requests.length, start + 1);
+    const prompt = llm.state.requests[start].messages.find(m => m.role === 'user').content;
+    for (const text of ['【本会话的定时提醒已到期】', '检查事项甲', '检查事项乙']) assert.ok(prompt.includes(text));
+    assert.ok(!prompt.includes(blocked.text));
+    assert.equal(orch.reminders.due().filter(r => r.chatKey === 'group:456').length, 0);
+    assert.ok(orch.reminders.pending('group:999').some(r => r.id === blocked.id));
+    orch.reminders.cancel(blocked.id);
+    assert.equal(onebotHttp.state.sends.length, before, '静默结束时 QQ 不应收到固定闹钟消息');
+    assert.ok(!app.store.recent('group:456', { limit: 30 }).some(m => m.text?.includes('检查事项甲')));
+  });
+
+  await c.check('私聊提醒：暂停和请求失败保留待办，模型成功后仅发送自己撰写的消息', async () => {
+    const orch = app.orchestrator;
+    const before = onebotHttp.state.sends.length;
+    const r = orch.reminders.add({ chatKey: 'private:777', text: '提醒我带伞', dueAt: Date.now() - 1 });
+    const callsBeforeBlock = llm.state.requests.length;
+    const priorBlocklist = app.getConfig().globalBlocklist;
+    app.updateConfig({ globalBlocklist: [...priorBlocklist, '777'] });
+    try { await orch.checkDueReminders(); }
+    finally { app.updateConfig({ globalBlocklist: priorBlocklist }); }
+    assert.equal(llm.state.requests.length, callsBeforeBlock, '全局屏蔽的私聊禁止传入模型');
+    orch.setPaused(true);
+    try { await orch.checkDueReminders(); }
+    finally { orch.setPaused(false); }
+    assert.ok(orch.reminders.pending(r.chatKey).some(p => p.id === r.id));
+    llm.state.forceStatus.push(401);
+    await orch.checkDueReminders();
+    assert.ok(orch.reminders.pending(r.chatKey).some(p => p.id === r.id));
+    const reply = '出门记得带伞。';
+    llm.state.script[llm.state.requests.length] = { toolCalls: [
+      { name: 'send_message', args: { messages: reply } },
+      { name: 'finish', args: { summary: '提醒完成' } }
+    ] };
+    await orch.checkDueReminders();
+    assert.ok(!orch.reminders.pending(r.chatKey).some(p => p.id === r.id));
+    assert.equal(orch.reminders.cancel(r.id, r.chatKey), false, '已送达的提醒应如实报告不可取消');
+    assert.equal(onebotHttp.state.sends.length, before + 1);
+    assert.equal(String(onebotHttp.state.sends.at(-1).body.user_id), '777');
+    assert.equal(onebotHttp.state.sends.at(-1).body.message[0].data.text, reply);
+  });
+
+  await c.check('模型处理期间取消合批中的一条提醒：丢弃旧回复，保留其余待办', async () => {
+    const orch = app.orchestrator;
+    const before = onebotHttp.state.sends.length;
+    const start = llm.state.requests.length;
+    const add = text => orch.reminders.add({ chatKey: 'private:777', text, dueAt: Date.now() - 1 });
+    const cancelled = add('临时取消的采购事项');
+    const survivor = add('仍然要处理的事项');
+    llm.state.script[start] = { delayMs: 250, toolCalls: [{ name: 'send_message', args: { messages: '已取消的提醒不应发送' } }] };
+    const inFlight = orch.checkDueReminders();
+    await waitFor(() => llm.state.requests.length > start, 3000, '模型开始查看到期待办');
+    assert.ok(orch.reminders.cancel(cancelled.id, cancelled.chatKey));
+    await inFlight;
+    assert.equal(onebotHttp.state.sends.length, before);
+    assert.ok(orch.reminders.pending(survivor.chatKey).some(r => r.id === survivor.id));
+    llm.state.script[start + 1] = { toolCalls: [{ name: 'finish', args: { summary: '处理完成' } }] };
+    await orch.checkDueReminders();
+    const latestPrompt = llm.state.requests[start + 1].messages.find(m => m.role === 'user').content;
+    assert.ok(!latestPrompt.includes(cancelled.text) && latestPrompt.includes(survivor.text));
+    assert.equal(orch.reminders.pending(survivor.chatKey).length, 0);
+  });
+
+  await c.check('到期提醒已执行工具后遇到模型 503，保留原工具效果且不重跑整次会话', async () => {
+    const orch = app.orchestrator;
+    const start = llm.state.requests.length;
+    const r = orch.reminders.add({ chatKey: 'private:777', text: '安排一次后续回访', dueAt: Date.now() - 1 });
+    llm.state.script[start] = { delayMs: 250, toolCalls: [{ name: 'set_reminder', args: { text: '回访记录', delayMinutes: 60 } }] };
+    const inFlight = orch.checkDueReminders();
+    await waitFor(() => llm.state.requests.length > start, 3000, '模型开始处理回访');
+    llm.state.forceStatus.push(503, 503, 503);
+    await inFlight;
+    await orch.checkDueReminders();
+    assert.equal(llm.state.requests.length - start, 4, '第二轮请求允许同轮重试，整次会话不能重新开始');
+    assert.ok(!orch.reminders.pending(r.chatKey).some(p => p.id === r.id));
+    const followups = orch.reminders.pending(r.chatKey).filter(p => p.text === '回访记录');
+    assert.equal(followups.length, 1);
+    orch.reminders.cancel(followups[0].id);
   });
 
   await c.check('toOpenAiTools：转成 OpenAI 工具格式（含 parameters）', async () => {

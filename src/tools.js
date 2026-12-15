@@ -879,13 +879,13 @@ function registerAllTools() {
   registerTool({
     id: 'set_reminder',
     name: '设置提醒',
-    description: '设置一个定时提醒（闹钟）。到点后机器人会在当前群里主动发一条提醒消息。适用：群友说"X分钟后提醒我"、"明天早上叫我"、"X点提醒我吃饭"。delayMinutes（多少分钟后）和 atTime（具体时间，如"18:30"或"2026-09-12 08:00"）二选一。',
+    description: '在当前会话设置定时待办。到点会唤醒你，结合聊天记录决定是否用 send_message 提醒用户，也可以静默完成。delayMinutes（多少分钟后）和 atTime（具体时间，如"18:30"或"2026-09-12 08:00"）二选一。',
     category: 'system',
     icon: '⏰',
     parameters: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: '提醒内容（到点要发的话，如"该吃饭了"、"你让提醒你的：开会"）' },
+        text: { type: 'string', description: '到点要处理的事项，例如“提醒小林参加会议”或“查看讨论是否已有结论”。' },
         delayMinutes: { type: 'number', description: '多少分钟后提醒（与 atTime 二选一）' },
         atTime: { type: 'string', description: '具体时间提醒，格式 "HH:MM"（今天/明天）或 "YYYY-MM-DD HH:MM"（与 delayMinutes 二选一）' }
       },
@@ -908,7 +908,7 @@ function registerAllTools() {
       const entry = ctx.reminders.add({ chatKey: ctx.chatKey, text, dueAt, createdBy: String(ctx.selfId || '') });
       const when = new Date(dueAt);
       const whenStr = `${when.getMonth() + 1}月${when.getDate()}日 ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
-      return ok({ set: true, id: entry.id, dueAt, note: `已设置提醒：${whenStr} 到点我会在本群说「${text}」。` });
+      return ok({ set: true, id: entry.id, dueAt, note: `已设置提醒，${whenStr} 将在本会话唤醒你处理待办。` });
     }
   });
 
