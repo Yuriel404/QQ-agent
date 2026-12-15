@@ -94,13 +94,16 @@ plugins/my-plugin/            skills/my-skill/
   （未启用 / 依赖缺失 / 加载失败 / 模型不支持），不是笼统的"工具关闭"。
 - **两种清单文件功能等价**：`plugin.json` 与 `skill.json` 走同一条规范化流程，
   目录只决定语义分类，不限制能用哪些特性。
-- 目录出厂为空：`skills/` 与 `plugins/` 是用户后装扩展的落点，插上就能用、删掉就消失；
-  思考模式等核心能力已内置进 `src/`，不依赖任何扩展。
+- 项目随附跨会话记忆技能 `skills/cross-chat-memory/` 和视频抽帧插件 `plugins/video-frames/`。Compose 会从宿主机项目的这两个扩展目录加载。
 - **热重载默认开启**：目录放进去就生效，无需重启（`config.extensions.hotReload` 可关；
   等价于"任意落地的 JS 会被执行"，共享机器建议关掉）。
 - 架构总览见 [doc/extend_development/skill-system.md](doc/extend_development/skill-system.md)。
 
 在项目根目录运行 `node scripts/new-skill.mjs my-skill --name "我的技能"`，会生成 `skills/my-skill/`。在 `index.js` 的 `setup(api)` 中用 `api.registerTool(...)` 注册工具，将业务逻辑填入工具的 `execute`。在 Web UI 的「技能」页点「刷新」，确认已启用且显示「生效中」。脚手架生成的示例工具名为 `my-skill__run`。
+
+**用静态图片模型看视频**。在「设置 → 模型 API → 模型配置」勾选「图片输入」、取消「视频输入」，将「视频理解方式」设为「抽帧」。GIF 会拼成一张静态图。普通视频默认抽取 8 张 JPEG，模型可以根据需要再次读取同一条视频消息，指定精确的秒数或放大某个时间区间，每次最多 12 张。可以直接问它「先概览这个视频，再仔细看看人物转身前后发生了什么」。插件设置里的「默认截图数」也可设为 1–12 张。
+
+更新 Compose 部署时，将新版项目源码和 `plugins/video-frames/` 一并同步到云服务器，在项目目录运行 `docker compose up -d --build`。服务端负责向模型声明定位参数，插件负责抽帧。用 Web UI 的「插件」页确认「视频抽帧」已启用。Docker 镜像包含 FFmpeg，直接运行 Node 时需要将 FFmpeg 安装到 PATH。
 
 ## 安装与使用
 ### Linux 云服务器（Docker Compose）

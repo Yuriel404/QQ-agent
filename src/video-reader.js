@@ -4,7 +4,7 @@
 //   native 全模态模型直接读视频：把视频地址作为 video 部分发给模型。
 //          由设置页的「视频输入专用模型」声明"我有这种模型"，核心不猜。
 //   frames 抽帧：把视频变成若干张图片，任何视觉模型都能用。
-//          实现放在 `skills/video-frames`（capability `video.frames`），
+//          实现放在 `plugins/video-frames`（capability `video.frames`），
 //          本模块通过能力名取用 —— 关掉 Skill 就自动退回"只给元信息"。
 //
 // 为什么不两条一起喂：同一段内容重复计费，而且视频部分和图片部分混在一起
@@ -19,6 +19,11 @@ import { spawn } from 'node:child_process';
 import { DATA_DIR, getConfig } from './config.js';
 import { safeFetchBinaryToFile } from './safe-fetch.js';
 import { skillManager } from './skills/manager.js';
+import { canUseImageTools } from './vision-scan.js';
+
+// 输入文件可能来自 QQ 附件，禁止探测/转码器打开嵌套的播放列表和外部 URL。
+const LOCAL_VIDEO_INPUT = ['-protocol_whitelist', 'file', '-format_whitelist',
+  'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpeg,mpegts,asf,ogg', '-max_pixels', '16777216'];
 
 /** 允许的抽帧模式取值（配置写错时回退 auto）。 */
 export const VIDEO_MODES = ['auto', 'native', 'frames', 'off'];
@@ -52,7 +57,7 @@ export function resolveVideoRoute({ mode = 'auto', videoModel = '', framesOk = f
   if (m === 'frames') {
     return framesOk
       ? { route: 'frames', reason: 'videoMode=frames：抽帧成图片' }
-      : { route: 'meta', reason: 'videoMode=frames，但抽帧不可用（未见 ffmpeg 或 Skill 已关闭）' };
+      : { route: 'meta', reason: '视频画面不可用，请检查图片输入、视频文件和视频抽帧插件状态' };
   }
 
   // auto：配了全模态模型就原生，否则抽帧，都不行只给元信息
@@ -97,28 +102,25 @@ function runExitOk(cmd, args, timeoutMs = 60000) {
   });
 }
 
-/** 探测 ffprobe / ffmpeg 是否可用（缓存结果；都没找到时 60 秒后允许重探）。 */
-let _ffprobePath = null;
-let _ffmpegPath = null;
-let _ffChecked = false;
-let _ffCheckedAt = 0;
-const FF_RETRY_MS = 60000;
-async function ensureFf() {
-  // 任一找到就长期缓存；都没找到（用户可能随后安装）60 秒后重探，免重启
-  if (_ffChecked && (_ffprobePath || _ffmpegPath)) return { ffprobe: _ffprobePath, ffmpeg: _ffmpegPath };
-  if (_ffChecked && Date.now() - _ffCheckedAt < FF_RETRY_MS) return { ffprobe: _ffprobePath, ffmpeg: _ffmpegPath };
-  _ffChecked = true;
-  _ffCheckedAt = Date.now();
-  // 常见位置：PATH 里的 ffprobe/ffmpeg
-  for (const name of ['ffprobe', 'ffprobe.exe']) {
-    const r = await run(name, ['-version'], 5000);
-    if (r) { _ffprobePath = name; break; }
+async function findBinary(name) {
+  for (const executable of [name, name + '.exe']) {
+    if (await run(executable, ['-version'], 5000)) return executable;
   }
-  for (const name of ['ffmpeg', 'ffmpeg.exe']) {
-    const r = await run(name, ['-version'], 5000);
-    if (r) { _ffmpegPath = name; break; }
+  return null;
+}
+
+// 并发读取共享首次探测，防止另一会话拿到空的 ffprobe 路径后只抽一张。
+let binaryProbe;
+let nextProbeAt = 0;
+function ensureFf() {
+  if (!binaryProbe || Date.now() >= nextProbeAt) {
+    nextProbeAt = Infinity;
+    binaryProbe = Promise.all([findBinary('ffprobe'), findBinary('ffmpeg')]).then(([ffprobe, ffmpeg]) => {
+      if (!ffprobe || !ffmpeg) nextProbeAt = Date.now() + 60_000;
+      return { ffprobe, ffmpeg };
+    });
   }
-  return { ffprobe: _ffprobePath, ffmpeg: _ffmpegPath };
+  return binaryProbe;
 }
 
 export class VideoReader {
@@ -128,6 +130,7 @@ export class VideoReader {
 
   /** 抽帧能力是否可用（Skill 生效 + ffmpeg 存在）。 */
   async framesAvailable() {
+    if (!canUseImageTools(getConfig().api)) return false;
     // 统一问 video-frames 能力"这条路现在走得通吗"。
     // 不要在这里再探测一遍 ffmpeg —— 技能里已有一份判断，两份实现迟早不一致
     // （例如技能支持自定义 ffmpeg 路径，这里却不知道，于是界面说不可用、实际能用）。
@@ -164,12 +167,41 @@ export class VideoReader {
    *                    frames?: string[], frameTimes?: number[],
    *                    nativeUrl?: string, note: string}>}
    */
-  async probe(media, { count = 0 } = {}) {
+  async probe(media, options = {}) {
+    options.signal?.throwIfAborted();
+    const { downloadCache, messageId } = options;
+    // 缓存由一次 QQ 会话持有。只使用已找到的消息 ID 及其存档媒体作键。
+    const key = JSON.stringify([messageId, media?.file, media?.path, media?.url]);
+    const shared = downloadCache && messageId != null && (downloadCache.has(key) || downloadCache.size < 2);
+    const pending = (shared && downloadCache.get(key)) || this.#localize(media).catch(() => null);
+    if (shared) downloadCache.set(key, pending);
+    const source = await pending;
+    if (shared && !source?.downloaded && downloadCache.get(key) === pending) downloadCache.delete(key);
+    try {
+      options.signal?.throwIfAborted();
+      return await this.#probeLocal(media, source?.filePath, options);
+    } finally {
+      if (!shared && source?.downloaded) await this.#removeDownload(source.filePath);
+    }
+  }
+
+  async releaseDownloads(cache) {
+    const sources = await Promise.all(cache.values());
+    cache.clear();
+    for (const source of sources) {
+      if (source?.downloaded) await this.#removeDownload(source.filePath);
+    }
+  }
+
+  async #removeDownload(filePath) {
+    try { await fs.promises.rm(filePath, { force: true }); }
+    catch (error) { console.warn('[video] 清理临时视频失败', error.code); }
+  }
+
+  async #probeLocal(media, filePath, { count, timestamps, startSec, endSec, signal }) {
     const cfg = getConfig();
     const out = { note: '', route: 'meta', routeReason: '' };
 
-    // 1. 拿到视频文件（本地缓存优先，其次下载 url）
-    const filePath = await this.#localize(media).catch(() => null);
     const hasFile = Boolean(filePath && fs.existsSync(filePath));
 
     if (hasFile) {
@@ -196,8 +228,12 @@ export class VideoReader {
     out.route = routeInfo.route;
     out.routeReason = routeInfo.reason;
 
-    // 4. 按路线取画面
-    if (routeInfo.route === 'native') {
+    // 旧插件会忽略额外参数。定位读取只交给显式支持定位的能力。
+    const positioned = timestamps !== undefined || startSec !== undefined || endSec !== undefined;
+    if (positioned && routeInfo.route === 'native') {
+      out.route = 'meta';
+      out.routeReason = '按指定时间读取画面需要将视频理解方式设为「抽帧」。';
+    } else if (routeInfo.route === 'native') {
       // 用户定稿规则 5（2026-09-19）：视频输入开启时，所有视频转码成
       // 最高 480p/24fps 的 mp4 再发给模型 —— 原始视频可能是 1080p/60fps 的
       // 几十 MB 文件，直接喂会把 token 预算炸穿（甚至被网关拒收）。
@@ -214,7 +250,8 @@ export class VideoReader {
         out.nativeUrl = String(media.url);
       }
     } else if (routeInfo.route === 'frames') {
-      const r = await this.#extractViaSkill(filePath, { count, durationSec: out.durationSec });
+      signal?.throwIfAborted();
+      const r = await this.#extractViaSkill(filePath, { count, timestamps, startSec, endSec, durationSec: out.durationSec, signal }, positioned);
       if (r.frames.length) {
         out.frames = r.frames;
         out.frameTimes = r.times;
@@ -254,17 +291,22 @@ export class VideoReader {
   }
 
   /** 通过 video.frames 能力抽帧；能力不在（Skill 被关）时返回空。 */
-  async #extractViaSkill(filePath, { count = 0, durationSec = 0 } = {}) {
-    const providers = skillManager.getCapabilityProviders('video.frames', {});
-    if (!providers.length) return { frames: [], times: [], error: '抽帧 Skill 未启用' };
+  async #extractViaSkill(filePath, options, positioned) {
+    const providers = positioned
+      ? skillManager.getCapabilityProviders('video.frames.positioned', {})
+      : skillManager.getCapabilityProviders('video.frames', {});
+    if (!providers.length) {
+      return { frames: [], times: [], error: positioned ? '请更新并启用支持按时间定位的「视频抽帧」插件。' : '抽帧插件未启用' };
+    }
     for (const p of providers) {
       try {
-        const r = await p.fn({ filePath, count: count || undefined, durationSec });
+        const r = await p.fn({ filePath, ...options });
         if (r && Array.isArray(r.frames) && r.frames.length) {
           return { frames: r.frames, times: r.times || [] };
         }
         if (r?.error) return { frames: [], times: [], error: r.error };
       } catch (error) {
+        options.signal?.throwIfAborted();
         return { frames: [], times: [], error: error?.message ?? String(error) };
       }
     }
@@ -287,7 +329,7 @@ export class VideoReader {
       // 超过说明源异常长，喂模型不划算（元信息里有时长，模型自己判断要不要看）。
       const okRun = await runExitOk(ffmpeg, [
         '-y',
-        '-i', filePath,
+        ...LOCAL_VIDEO_INPUT, '-i', filePath,
         // force_divisible_by=2：yuv420p/libx264 只吃偶数宽高，奇数尺寸源（部分
         // 手机竖拍视频）会直接 "Error while opening encoder" 转码失败（见 gif-to-video 同款注释）
         '-vf', "scale='min(480,iw)':'min(480,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=24",
@@ -312,14 +354,14 @@ export class VideoReader {
   /** 把视频落地为本地文件路径（OneBot 缓存 → 下载 url）。 */
   async #localize(media) {
     // 路径 0：消息里直接给了本地 path
-    if (media.path && fs.existsSync(String(media.path))) return String(media.path);
+    if (media.path && fs.existsSync(String(media.path))) return { filePath: String(media.path) };
     // 路径 1：OneBot get_video / get_file 拿缓存
     if (media.file) {
       for (const action of ['get_video', 'get_file', 'get_image']) {
         try {
           const ret = await this.onebot.call(action, { file: String(media.file) });
           const p = ret?.file && fs.existsSync(String(ret.file)) ? String(ret.file) : '';
-          if (p) return p;
+          if (p) return { filePath: p };
           if (ret?.url) {
             const dl = await this.#download(String(ret.url));
             if (dl) return dl;
@@ -348,7 +390,7 @@ export class VideoReader {
       // 时删掉半截文件并抛错（残缺的 mp4 没法抽帧，不能让 ffprobe 报误导性元信息），
       // 这里接住异常返回 null，让上层按"拿不到文件"降级。
       await safeFetchBinaryToFile(String(url), dest, maxBytes, { timeoutMs });
-      return dest;
+      return { filePath: dest, downloaded: true };
     } catch {
       return null;
     }
@@ -357,7 +399,8 @@ export class VideoReader {
   async #ffprobe(ffprobe, filePath) {
     const out = {};
     const txt = await run(ffprobe, [
-      '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath
+      '-v', 'quiet', ...LOCAL_VIDEO_INPUT, '-print_format', 'json',
+      '-show_entries', 'stream=codec_type,width,height:format=duration,format_name,size', '-i', filePath
     ], 15000);
     if (!txt) return out;
     try {

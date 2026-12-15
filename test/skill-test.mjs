@@ -224,8 +224,7 @@ async function main() {
     }
     const PLANNED = new Set([
       'knowledge-base',      // 未移植，显式登记为预留目标
-      'video-frames',        // 视频抽帧：砍掉的内置插件，旧配置迁移跳过即可
-      'sticker-annotate'     // 表情包标注：同上
+      'sticker-annotate'     // 表情包标注的旧配置仍接受迁移
     ]);
     const missing = targets.filter((t) => !dirs.has(t) && !PLANNED.has(t));
     assert.deepEqual(missing, [], `迁移目标技能必须真实存在或显式登记为预留：${missing.join('、')}`);

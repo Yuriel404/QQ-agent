@@ -565,11 +565,12 @@ export class Orchestrator {
     // 次数可在设置里配（sessionRetryAttempts，默认 2 = 最多 3 次尝试）；
     // 0 = 关闭自动重试（失败会话仍可在会话页手动重试）。
     const MAX_SESSION_ATTEMPTS = Math.max(1, 1 + (Math.min(5, Math.max(0, Number(getConfig().sessionRetryAttempts) ?? 0) || 0)));
+    const videoDownloadCache = new Map();
     let lastError = null;
     try {
       for (let attempt = 1; attempt <= MAX_SESSION_ATTEMPTS; attempt++) {
         try {
-          await this.#runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, dueReminders, seq, contextLimit: effectiveTier.count, tierInfo: effectiveTier, activeTopic: activeState ? activeState.topic : null });
+          await this.#runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, dueReminders, seq, contextLimit: effectiveTier.count, tierInfo: effectiveTier, activeTopic: activeState ? activeState.topic : null, videoDownloadCache });
           lastError = null;
           break;
         } catch (error) {
@@ -610,6 +611,7 @@ export class Orchestrator {
         }
       }
     } finally {
+      await this.videoReader?.releaseDownloads?.(videoDownloadCache);
       this.sessionAbortMarks.delete(session.id);
       this.sessionAbortControllers.delete(session.id);
       this.activeRuns.delete(chatKey);
@@ -706,7 +708,7 @@ export class Orchestrator {
     });
   }
 
-  async #runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, dueReminders, seq, contextLimit = null, tierInfo = null, activeTopic = null }) {
+  async #runAgent(session, { kind, chatId, chatKey, triggerEntries, proactive, dueReminders, seq, contextLimit = null, tierInfo = null, activeTopic = null, videoDownloadCache }) {
     const cfg = getConfig();
     // 开一轮新运行：清空回复安全网的候选草稿池（草稿只在"这一次运行"内有意义，
     // 跨运行留着会把上一次的句子当成这次可以发的原句）。
@@ -864,6 +866,7 @@ export class Orchestrator {
       session,
       reminders: this.reminders,
       videoReader: this.videoReader,
+      videoDownloadCache,
       emit: (type, payload) => this.emit(type, payload)
     };
 

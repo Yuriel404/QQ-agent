@@ -327,9 +327,8 @@ async function main() {
     // 从源码里抓 { from: [...], skill: 'xxx' } 的 skill 值
     const targets = [...cfgSrc.matchAll(/\{\s*from:\s*\[[^\]]+\],\s*skill:\s*'([^']+)'/g)].map((m) => m[1]);
     check(targets.length > 0, `迁移表里解析到 ${targets.length} 条规则`);
-    // 预留/已收编目标显式登记：knowledge-base 未移植；video-frames、
-    // sticker-annotate 随内置插件移除（旧配置迁移跳过即可，不算错误）。
-    const PLANNED = new Set(['knowledge-base', 'video-frames', 'sticker-annotate']);
+    // 这两个旧配置目标保留迁移规则，对应扩展可单独安装。
+    const PLANNED = new Set(['knowledge-base', 'sticker-annotate']);
     const missing = targets.filter((t) => !skillIdsAll.has(t) && !PLANNED.has(t));
     check(missing.length === 0,
       '每条迁移规则的目标技能都真实存在或已显式登记（写错名字只会静默失效）',

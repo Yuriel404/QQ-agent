@@ -406,7 +406,7 @@ export function available() {
 }
 ```
 
-真实参考实现：`skills/video-frames/index.js`。
+加载时探测 FFmpeg 并缓存结果的实例见 `plugins/video-frames/index.js`。
 
 ---
 
@@ -656,6 +656,7 @@ tool.guard
 | `message.speaker-format` | 字符串标签 | 发言链路 |
 | `message.inline-at-normalize` | 规范化后的文本 | 发言链路 |
 | `video.frames` | `{ frames, times, error? }` | 视频理解链路 |
+| `video.frames.positioned` | `{ frames, times, error? }` | 按时间点或时间区间读取截图 |
 | `video.frames.available` | `{ ok, reason }` | 视频路由判定 |
 | `media.transcribe` | 转写结果 | 语音理解 |
 | `chat.ban-state` | 禁言状态 | 运行前跳过 |

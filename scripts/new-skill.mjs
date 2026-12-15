@@ -148,7 +148,7 @@ export const providers = {
 };
 
 // 依赖自检：⚠️ 必须同步返回。返回 Promise 会被当成"可用"（Promise 是 truthy），
-// 表现为界面显示"生效中"但实际跑不通。要异步探测就参考 skills/video-frames。
+// 表现为界面显示"生效中"但实际跑不通。要异步探测就参考 plugins/video-frames。
 export function available() { return true; }
 
 export const hooks = {

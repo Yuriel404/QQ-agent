@@ -11,6 +11,20 @@
 | `frames` | 强制抽帧成图片 |
 | `off` | 只读时长/分辨率等元信息，不喂画面 |
 
+对于只收静态图片的网关，在「设置 → 模型 API → 模型配置」中开启「图片输入」，关闭「视频输入」，选择「抽帧」。GIF 将抽样画面拼成一张 PNG。普通视频由 `plugins/video-frames/` 提供 JPEG 截图，默认 8 张。插件设置可调整默认张数，已有的自定义张数继续生效。
+
+`read_video` 可以多次读取同一条 QQ 消息。比如要检查一段 60 秒的视频，模型可先看全片，再根据返回的画面自行决定下次读哪里。下表中 `messageId` 均指原视频的 QQ 消息 ID。
+
+| 想看的内容 | 工具参数示例 |
+|---|---|
+| 全片概览 | `{"messageId":12345}` |
+| 第 5 秒、18.5 秒和 42 秒的画面 | `{"messageId":12345,"timestamps":[5,18.5,42]}` |
+| 在第 20 至 26 秒之间均匀抽 6 张 | `{"messageId":12345,"startSec":20,"endSec":26,"frames":6}` |
+
+每次最多请求 12 张。指定 `timestamps` 时，张数由时间点列表决定。使用区间时，`startSec` 和 `endSec` 的单位是秒，`frames` 决定该区间的取样密度。工具结果中的 `frameTimes` 逐张对应返回截图的取样位置。
+
+Compose 会将宿主机项目中的 `plugins/` 挂到容器的 `/app/plugins/`。从旧版升级定位功能时，需要同时更新主程序和插件并运行 `docker compose up -d --build`。在 Web UI「插件」页确认「视频抽帧」已启用。会话中 `read_video` 的 `route: "frames"` 与大于 0 的 `frameCount` 表示已取得截图。缺少 FFmpeg、插件停用或视频文件不可读时，工具会返回能取得的元信息，并在 `routeReason` 或 `note` 中说明原因。
+
 ## 为什么不能两条一起喂
 
 1. **重复计费**：同一段内容既当视频又当图片发一遍，token 翻倍。
@@ -26,7 +40,7 @@
 |---|---|---|
 | 选哪条路 | `auto/native/frames/off` 的判定 | `src/video-reader.js` 的 `resolveVideoRoute()`（纯函数） |
 | 用哪个模型和网关 | 原生视频优先用视频配置，抽帧用图片配置 | `src/llm.js` 的 `specializedRouteFor()` |
-| 怎么抽帧 | ffmpeg 调用、帧数/尺寸/质量 | `skills/video-frames`（能力 `video.frames`） |
+| 怎么抽帧 | ffmpeg 调用、帧数/尺寸/质量 | `plugins/video-frames`（能力 `video.frames`） |
 | 组装消息 | 把画面拼成正确的 parts | `src/tools.js` 的 `read_video` + `src/orchestrator.js` |
 
 抽帧做成 Skill 的理由：ffmpeg 是外部程序（装没装、装在哪都看环境），

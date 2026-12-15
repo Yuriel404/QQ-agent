@@ -1171,7 +1171,7 @@ function registerAllTools() {
   registerTool({
     id: 'read_video',
     name: '读取视频',
-    description: '读取消息里的视频。会返回时长/分辨率等元信息，并根据设置页的「视频模式」把画面交给模型：原生视频输入（全模态模型）或抽帧截图（普通视觉模型）。适用：群友发了一个视频，你想"看看"里面是什么。需要消息 id（聊天记录里的 #数字）。',
+    description: '读取当前聊天中某条消息的视频。抽帧模式下可先只传 messageId 看全片概览，再根据时长和画面，对同一 messageId 按时间点或区间追看细节。时间单位为秒，截图顺序对应 frameTimes。原生与仅元信息模式按后台设置执行。',
     category: 'query',
     icon: '🎬',
     requiresVision: false,
@@ -1179,7 +1179,11 @@ function registerAllTools() {
       type: 'object',
       properties: {
         messageId: { type: ['integer', 'string'], description: '那条带视频的消息的 QQ 消息 id（聊天记录里的 #数字）' },
-        frames: { type: ['integer', 'string'], description: '可选：本次要抽几帧（1~12）。不传用设置页的默认值。' }
+        frames: { type: ['integer', 'string'], description: '概览或区间内的截图数（1–12），省略使用插件设置。与 timestamps 互斥。' },
+        timestamps: { type: 'array', items: { type: 'number', minimum: 0 }, minItems: 1, maxItems: 12,
+          description: '精看指定时刻，如 [3, 18.5, 42]。只与 messageId 一起使用。' },
+        startSec: { type: 'number', minimum: 0, description: '区间起点（含），省略从 0 秒开始。与 timestamps 互斥。' },
+        endSec: { type: 'number', minimum: 0, description: '区间终点（不含），省略时取视频末尾。与 timestamps 互斥。' }
       },
       required: ['messageId']
     },
@@ -1190,7 +1194,11 @@ function registerAllTools() {
         const videoMedia = (entry.media || []).find((m) => m.kind === 'video');
         if (!videoMedia) return err('该消息没有视频（媒体里没有 video 段）');
         if (!ctx.videoReader) return err('视频读取服务未启用');
-        const info = await ctx.videoReader.probe(videoMedia, { count: Number(args.frames) || 0 });
+        const info = await ctx.videoReader.probe(videoMedia, {
+          downloadCache: ctx.videoDownloadCache, messageId: entry.mid,
+          count: args.frames === undefined ? undefined : Number(args.frames),
+          timestamps: args.timestamps, startSec: args.startSec, endSec: args.endSec, signal: ctx.signal
+        });
 
         // 元信息（不含画面）单独作为文本返回。
         // ⚠️ 必须把画面字段剥掉再序列化：

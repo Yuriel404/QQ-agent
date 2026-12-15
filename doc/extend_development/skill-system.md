@@ -81,7 +81,7 @@ export const providers = {}            // 能力实现：{ 'cap.name': fn }
 > 可用性判定（`isActive` / `getToolAvailability`）走的是同步调用链，
 > 返回 Promise 会被当成"可用"——因为 Promise 是 truthy。
 > 需要做异步探测（比如 `spawn` 一下 ffmpeg 看装没装）时，
-> 用"首次乐观放行 + 后台探测 + 缓存结果"的写法，见 `skills/video-frames/index.js`。
+> 可以在加载扩展时启动异步探测，由 `available()` 同步读取缓存的结果。参见 `plugins/video-frames/index.js`。
 > 否则会出现"明明缺依赖，设置页却显示生效中"——正是这套架构要消灭的不一致。
 
 

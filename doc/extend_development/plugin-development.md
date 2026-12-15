@@ -235,6 +235,7 @@ export const hooks = {
 | `media.transcribe` | `onebot.js` | `{ record, onebot }` | `{ ok, text, error }` |
 | `media.download` | `app.js` → `media-links.js` | `{ url, text, onebot, sender, kind, chatId }` | 见下 |
 | `video.frames` | `video-reader.js` | `{ filePath, count, durationSec }` | `{ frames:[...], times:[...] }` 或 `{ error }` |
+| `video.frames.positioned` | `video-reader.js` | 同上，另传 `timestamps` 或 `startSec` / `endSec`（秒） | 同上，截图与 `times` 一一对应 |
 | `video.frames.available` | `video-reader.js` | `{}` | `{ ok: true \| false }` |
 | `image.mime-support` | `tools.js` | `{ mime }` | `{ supported: boolean }` |
 
@@ -554,7 +555,7 @@ export const hooks = {
 | `speaker-identity` | **开** | `message.speaker-format`、`message.inline-at-normalize` |
 | `speech-to-text` | 关 | `media.transcribe` |
 | `thinking-adapters` | **开** | `llm.request-params`、`llm.response`、`llm.usage`、`llm.retry-advisor`、`model.thinking-detect` |
-| `video-frames` | **开** | `video.frames`、`video.frames.available` |
+| `video-frames` | **开** | `video.frames`、`video.frames.positioned`、`video.frames.available` |
 
 ### `skills/`（LLM 型，5 个）
 

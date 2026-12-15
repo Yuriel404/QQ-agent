@@ -1,0 +1,18 @@
+{
+  "id": "video-frames",
+  "name": "视频抽帧",
+  "version": "1.1.0",
+  "apiVersion": 1,
+  "category": "media",
+  "description": "为 read_video 提供整段概览、指定秒数和区间的静态截图，供图片模型分段查看 QQ 视频。",
+  "enabledByDefault": true,
+  "capabilities": ["video.frames.available", "video.frames", "video.frames.positioned"],
+  "settings": { "defaultCount": 8 },
+  "configSchema": {
+    "defaultCount": {
+      "type": "number",
+      "label": "默认截图数",
+      "description": "整段或区间均匀取 1 至 12 张，默认 8 张。指定时间点时每个位置取一张。"
+    }
+  }
+}

@@ -775,7 +775,7 @@ export function available() {
 
 那如果我确实要花时间检查（比如试试 ffmpeg 在不在）怎么办？
 
-**用"先放行 + 后台偷偷检查 + 记住结果"的写法**，具体参考项目里的 `skills/video-frames/index.js`。
+可以在加载时探测 FFmpeg，再让 `available()` 同步读取探测结果。参见 `plugins/video-frames/index.js`。
 
 ---
 
