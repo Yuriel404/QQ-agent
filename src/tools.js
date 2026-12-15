@@ -1285,6 +1285,11 @@ export async function executeTool(defs, ctx, name, argsJson) {
   // 兼容：name 可能是 id（英文）或 name（中文显示名）
   const def = defs.find((d) => d.id === name || d.name === name);
   if (!def) return { content: `错误：未知工具 ${name}`, isError: true };
+  // 模型可能还持有本轮开始时的工具列表。跨会话读取在取数据前复核最新开关。
+  if (def.listsMemoryChats) {
+    const availability = getToolAvailability(def.id, { toolsCfg: getConfig().tools, runtimeContext: ctx });
+    if (!availability.enabled) return err(availability.reason);
+  }
   let args = {};
   const raw = argsJson ?? '{}';
   try {

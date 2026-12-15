@@ -1,0 +1,9 @@
+{
+  "id": "cross-chat-memory",
+  "name": "跨会话记忆",
+  "description": "允许 Agent 在可访问的私聊和群聊间查阅、分享成员印象。",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "category": "knowledge",
+  "enabledByDefault": true
+}

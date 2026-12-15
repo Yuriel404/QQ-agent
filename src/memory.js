@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, getConfig, updateConfig } from './config.js';
+import { isAccessibleChat } from './chat-access.js';
 
 const MEMORY_DIR = path.join(DATA_DIR, 'memory');
 
@@ -105,29 +106,24 @@ export class MemoryStore {
       const old = readJson(legacy, null);
       if (!old) return;
       const notes = getConfig().memberNotes || {};
-      const nameToQq = {};
+      const nameToQq = new Map();
       for (const [qq, name] of Object.entries(notes)) {
-        if (name) nameToQq[String(name)] = String(qq);
+        if (name) nameToQq.set(String(name), String(qq));
       }
-      const migrated = [];
+      // 迁移在正常读取之前运行，写入时复用这张表，避免再次触发同一份旧文件的迁移。
+      const members = this.cache.get(chatKey) ?? new Map();
       for (const e of Array.isArray(old.memberImpression) ? old.memberImpression : []) {
         if (!e?.content) continue;
         const target = String(e.target || '').trim();
-        let userId = /^\d{5,15}$/.test(target) ? target : (nameToQq[target] || '');
-        migrated.push({
-          userId,
-          name: target,
-          content: String(e.content).slice(0, 300),
-          createdAt: Number(e.createdAt) || Date.now()
-        });
+        const userId = /^\d{5,15}$/.test(target) ? target : (nameToQq.get(target) || '');
+        this.#appendRaw(chatKey, members, userId, target, e.content, e.createdAt);
       }
-      // 旧的 activeTopic/pendingThought 直接丢弃（本版只保留群友印象）
-      for (const m of migrated) this.#appendRaw(chatKey, m.userId, m.name, m.content, m.createdAt);
       const backupDir = path.join(MEMORY_DIR, 'backups');
       fs.mkdirSync(backupDir, { recursive: true });
       const backup = path.join(backupDir, path.basename(legacy));
       if (fs.existsSync(backup)) fs.rmSync(backup, { force: true });
       fs.renameSync(legacy, backup);
+      this.cache.delete(chatKey);
     } catch (error) {
       console.error('[memory] 旧记忆迁移失败:', error?.message ?? error);
     }
@@ -200,8 +196,7 @@ export class MemoryStore {
     for (const k of toDelete) map.delete(k);
   }
 
-  #appendRaw(chatKey, userId, name, content, createdAt = Date.now()) {
-    const map = this.#ensureChat(chatKey);
+  #appendRaw(chatKey, map, userId, name, content, createdAt = Date.now()) {
     const key = userId ? String(userId) : `_n_${memberFileName('', name)}`;
     const member = map.get(key) || loadMember(chatKey, userId, name);
     const entry = {
@@ -225,7 +220,7 @@ export class MemoryStore {
     const userId = String(extra.userId ?? '').trim();
     const target = String(extra.target ?? '').trim().slice(0, 60);
     if (!userId && !target) return null;
-    return this.#appendRaw(chatKey, userId, target || userId, content);
+    return this.#appendRaw(chatKey, this.#ensureChat(chatKey), userId, target || userId, content);
   }
 
   /** 所有成员的印象（扁平列表，兼容旧消费方）。 */
@@ -245,6 +240,44 @@ export class MemoryStore {
     }
     memberImpression.sort((a, b) => b.createdAt - a.createdAt);
     return { memberImpression };
+  }
+
+  /** 跨会话技能的只读入口。先校验双方权限，再触碰来源目录。 */
+  readChatPage(currentChatKey, sourceChatKey, { userId, offset = 0, limit = 10 } = {}) {
+    const cfg = getConfig();
+    if (!isAccessibleChat(currentChatKey, cfg) || !isAccessibleChat(sourceChatKey, cfg)) {
+      throw new Error('当前会话无权读取该来源，请从 get_chats 返回的会话中选择。');
+    }
+    const uid = typeof userId === 'string' || Number.isSafeInteger(userId) ? String(userId) : '';
+    if (userId !== undefined && !/^[1-9]\d{0,14}$/.test(uid)) throw new Error('userId 必须是数字 QQ 号。');
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 20) {
+      throw new Error('offset 需为非负整数，limit 需为 1 至 20 的整数。');
+    }
+    const blocked = new Set((cfg.globalBlocklist || []).map(String));
+    for (const chat of [sourceChatKey, currentChatKey]) {
+      const [kind, id] = chat.split(':');
+      if (kind === 'group') {
+        for (const member of cfg.blocklist?.[id] || []) blocked.add(String(member));
+      }
+    }
+    const cached = this.cache.has(sourceChatKey);
+    try {
+      const entries = this.query(sourceChatKey).memberImpression.filter((row) => {
+        const id = row.userId || row.target;
+        return (!uid || id === uid) && !blocked.has(id);
+      });
+      const page = entries.slice(offset, offset + limit).map((row) => ({
+        userId: row.userId, target: String(row.target).slice(0, 60),
+        content: String(row.content ?? '').slice(0, 300), createdAt: Number(row.createdAt) || 0
+      }));
+      return {
+        sourceChatKey, memberImpression: page, total: entries.length,
+        nextOffset: offset + page.length < entries.length ? offset + page.length : null
+      };
+    } finally {
+      // 浏览其他会话时，避免每个临时读取的成员表都在内存中常驻。
+      if (!cached) this.cache.delete(sourceChatKey);
+    }
   }
 
   /** 成员级视图（记忆页签用）。 */
@@ -554,7 +587,7 @@ export class MemoryStore {
     map.clear();
     for (const g of groups.values()) {
       for (const content of g.contents) {
-        this.#appendRaw(chatKey, g.userId, g.name, content, now);
+        this.#appendRaw(chatKey, map, g.userId, g.name, content, now);
       }
       const file = memberFile(chatKey, g.userId, g.name);
       const member = loadMember(chatKey, g.userId, g.name);

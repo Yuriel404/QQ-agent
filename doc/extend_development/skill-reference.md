@@ -470,6 +470,7 @@ export function setup(api) {
 | `requires` | 否 | 依赖的能力名数组（工具级别的能力依赖） |
 | `requiresVision` | 否 | `true` 时，当前模型不支持图片则工具不可用 |
 | `requiresSearch` | 否 | `true` 时，联网搜索关闭则工具不可用 |
+| `listsMemoryChats` | 否 | 跨会话记忆读取工具设为 `true` 时，仅在该工具生效期间，`get_chats` 会列出允许读取的记忆来源。 |
 
 ### 5.2 ⚠️ 工具 id 的三条硬规则
 
