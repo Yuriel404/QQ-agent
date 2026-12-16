@@ -357,7 +357,7 @@ export class VideoReader {
     if (media.path && fs.existsSync(String(media.path))) return { filePath: String(media.path) };
     // 路径 1：OneBot get_video / get_file 拿缓存
     if (media.file) {
-      for (const action of ['get_video', 'get_file', 'get_image']) {
+      for (const action of this.onebot.videoActions ?? ['get_video', 'get_file', 'get_image']) {
         try {
           const ret = await this.onebot.call(action, { file: String(media.file) });
           const p = ret?.file && fs.existsSync(String(ret.file)) ? String(ret.file) : '';

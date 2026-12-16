@@ -639,7 +639,7 @@ tr.chat-del-selected td { background: var(--err-soft); box-shadow: inset 2px 0 0
 #test-send-text:focus { border-color: var(--ac); box-shadow: 0 0 0 3px var(--ac-soft); }
 
 /* ══ 7. 全宽页（用量/技能/插件/SnowLuma） ══ */
-.usage-pane, .snowluma-pane, .fullpage {
+.usage-pane, .logs-pane, .fullpage {
   flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px 24px 40px;
   background: var(--bg0); min-width: 0; min-height: 0;
   overscroll-behavior: contain;
@@ -956,10 +956,6 @@ td b, .tbl td b { color: var(--tx); font-weight: 600; }
 .settings-menu-item.active, .smi.on {
   background: var(--ac-soft); color: var(--ac); font-weight: 650;
 }
-.update-dot {
-  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-  background: var(--err); margin-left: 6px;
-}
 
 .settings-pane {
   flex: 1; min-width: 0; min-height: 0; padding: 20px 24px 40px;
@@ -1251,9 +1247,6 @@ td b, .tbl td b { color: var(--tx); font-weight: 600; }
   display: flex; align-items: center; justify-content: center; padding: 24px;
   animation: fadeIn var(--dur-base) var(--ease-in-out);
 }
-  /* ⚠️ 不要用 backdrop-filter: blur() —— 每帧对整屏做高斯模糊，
-     Electron 又默认 disableHardwareAcceleration（见 electron/main.js），
-     软件合成下弹窗入场动画会掉到个位数帧。半透明遮罩已足够。 */
 /* 技能/插件设置弹窗（.modal.skill-modal）：必须给不透明底，
    否则内容直接透出页面（曾经就是全透明）。与 .model-modal 同级视觉。 */
 .modal, .skill-modal {
@@ -1513,18 +1506,6 @@ td b, .tbl td b { color: var(--tx); font-weight: 600; }
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
-/* 版本更新提示 */
-.update-toast {
-  position: fixed; right: 18px; bottom: 18px; z-index: 250;
-  background: var(--bg1); border: 1px solid var(--bd); border-radius: var(--r-md);
-  padding: 12px 14px; box-shadow: var(--raise-3); min-width: 260px;
-  animation: slideInRight var(--dur-slow) var(--ease-out-quart);
-}
-.update-toast.closing { animation: fadeOut var(--dur-base) var(--ease-in-out) forwards; }
-.update-toast .ut-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.update-toast .ut-title { font-weight: 650; font-size: 13.5px; }
-.update-toast .ut-close { color: var(--tx3); }
-.update-toast .ut-link { color: var(--ac); font-size: 12px; }
 /* dirty 变动反馈 */
 .dirty-glow {
   background-image: linear-gradient(
@@ -1708,34 +1689,18 @@ kbd {
 }
 .inp.mono, .inp.mono input { font-family: var(--font-mono); font-size: 12px; }
 
-/* SnowLuma 页：状态卡 / 分区 / 日志框 */
-.snowluma-page-card {
+/* Web 服务日志 */
+.logs-page-card {
   display: flex; flex-direction: column; gap: 14px;
   max-width: 920px;
   margin: 0 auto; /* 整列内容卡水平居中 */
   width: 100%;
 }
-.snowluma-page-card h2 { font-size: 18px; margin: 0 0 2px; }
-.snowluma-qq-section {
-  background: var(--bg1); border: 1px solid var(--bd); border-radius: var(--r-md);
-  padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;
-}
-.snowluma-state-row {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  font-size: 13.5px; color: var(--tx2); line-height: 1.5;
-}
-.snowluma-state-row strong { color: var(--tx); font-weight: 650; }
-.snowluma-state-row .dot { flex-shrink: 0; }
-.snowluma-actions {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  margin-top: 4px;
-}
-.snowluma-actions .btn { flex-shrink: 0; }
-.snowluma-logs-view {
+.logs-view {
   background: var(--bg0); border: 1px solid var(--bd); border-radius: var(--r-md);
   padding: 12px 14px; margin: 0;
   font-family: var(--font-mono); font-size: 11.5px; line-height: 1.7;
-  color: var(--tx2); overflow: auto; max-height: 260px;
+  color: var(--tx2); overflow: auto; max-height: 68vh;
   white-space: pre-wrap; word-break: break-all;
 }
 .sl-log-block { display: flex; flex-direction: column; gap: 6px; }

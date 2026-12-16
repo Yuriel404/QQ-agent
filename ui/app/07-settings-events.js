@@ -804,16 +804,10 @@ function bindSettingsEvents(c) {
   $$('.hc-fix-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.target;
-      if (target === 'snowluma') {
-        switchTab('snowluma');
-        // 高亮一键启动按钮
-        setTimeout(() => {
-          const quickBtn = $('#quick-start-btn');
-          if (quickBtn) {
-            quickBtn.style.boxShadow = '0 0 0 3px var(--accent)';
-            setTimeout(() => { quickBtn.style.boxShadow = ''; }, 2000);
-          }
-        }, 300);
+      if (target === 'settings-onebot') {
+        state.settingsSection = 'onebot';
+        renderSettingsSidebar();
+        renderSettings();
       } else if (target === 'settings-api') {
         // 切换到 API 设置区块
         state.settingsSection = 'api';
@@ -889,46 +883,11 @@ function bindSettingsEvents(c) {
   const pickFriendsBtn = $('#pick-friends-btn');
   if (pickFriendsBtn) pickFriendsBtn.addEventListener('click', () => openWhitelistPicker('friends'));
 
-  // ── 检查更新（桌面端区块） ──
   const curVerEl = $('#update-current');
   if (curVerEl) {
     api('/api/version').then((d) => { curVerEl.textContent = `v${d.version || '?'}`; })
       .catch(() => { curVerEl.textContent = ''; });
   }
-  const checkUpdateBtn = $('#check-update-btn');
-  if (checkUpdateBtn) checkUpdateBtn.addEventListener('click', async () => {
-    const hint = $('#update-hint');
-    checkUpdateBtn.disabled = true;
-    if (hint) hint.textContent = '检查中…';
-    const data = await runUpdateCheck({ manual: true });   // 手动：即使关过浮窗也再弹一次
-    if (!data) {
-      if (hint) hint.textContent = '检查失败：网络不可达';
-    } else if (!data.ok) {
-      if (hint) hint.textContent = `检查失败：${data.error || '未知错误'}`;
-    } else if (data.hasUpdate) {
-      // 有新版：给下载链接。Electron 里 target=_blank 会被 main.js 转给系统浏览器。
-      if (hint) hint.innerHTML = `发现新版本 <b>v${esc(data.latest)}</b>（当前 v${esc(data.current)}） <a href="${esc(data.url)}" target="_blank" rel="noopener">去下载</a>`;
-    } else if (hint) hint.textContent = `已是最新（v${data.current}）`;
-    checkUpdateBtn.disabled = false;
-  });
-
-  // ── OneBot 区块事件 ──
-  const openSnowlumaBtn = $('#open-snowluma-btn');
-  if (openSnowlumaBtn) openSnowlumaBtn.addEventListener('click', async () => {
-    await saveConfig({ quiet: true });
-    try { await api('/api/snowluma/open-folder', { method: 'POST', body: '{}' }); }
-    catch (e) { $('#snowluma-hint').textContent = `失败：${e.message}`; }
-  });
-
-  // ── 数据管理区块事件 ──
-  const openDataDirBtn = $('#open-datadir-btn');
-  if (openDataDirBtn) openDataDirBtn.addEventListener('click', async () => {
-    try {
-      await api('/api/open-data-dir', { method: 'POST', body: '{}' });
-    } catch (e) {
-      console.error('打开数据目录失败:', e);
-    }
-  });
 
   const resetDataBtn = $('#reset-data-btn');
   if (resetDataBtn) resetDataBtn.addEventListener('click', async () => {

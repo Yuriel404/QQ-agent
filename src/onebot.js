@@ -86,7 +86,7 @@ export class OneBotClient {
     this.wsUrl = String(wsUrl || 'ws://127.0.0.1:3001');
     this.httpUrl = String(httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     this.accessToken = String(accessToken || '');
-    // SnowLuma 允许给 WS 与 HTTP 配不同令牌；httpToken 缺省沿用 accessToken
+    // LLBot 允许给 WS 与 HTTP 配不同令牌；httpToken 缺省沿用 accessToken
     this.httpToken = String(httpToken || accessToken || '');
     this.onEvent = onEvent || (() => {});
     this.socket = null;
@@ -170,8 +170,7 @@ export class OneBotClient {
   #openSocket(generation) {
     if (this.#closedByUs) return;
     if (generation !== this.#connectGeneration) return;
-    let url = this.wsUrl;
-    if (this.accessToken) url += (url.includes('?') ? '&' : '?') + `access_token=${encodeURIComponent(this.accessToken)}`;
+    const url = this.wsUrl;
     let socket;
     try {
       socket = new WebSocket(url, {
@@ -204,8 +203,12 @@ export class OneBotClient {
       this.#failedAttempts = 0;   // 连上了，退避计数清零
       this.#setStatus(true);
       try {
-        this.selfInfo = await this.call('get_login_info');
+        const info = await this.call('get_login_info');
+        if (!isCurrent(socket) || !this.connected) return;
+        this.selfInfo = info;
+        this.#setStatus(true);
       } catch (error) {
+        if (!isCurrent(socket) || !this.connected) return;
         console.error('[onebot] 获取登录信息失败:', error?.message ?? error);
         // get_login_info 失败不代表连接不可用（可能是 SnowLuma 还在启动中）。
         // 挂一个延迟补拉：连着但 selfInfo 一直空 → /api/status 的 self 恒为 null，
@@ -220,7 +223,8 @@ export class OneBotClient {
       if (!event || typeof event !== 'object') return;
       try { this.onEvent(event); } catch (error) { console.error('[onebot] 事件处理出错:', error); }
     });
-    socket.on('close', () => {
+    socket.on('close', (code) => {
+      if (code === 1008 && isCurrent(socket)) this.lastConnectError = 'WS 1008：请核对 OneBot 令牌和访问策略';
       if (!isCurrent(socket)) return; // 旧连接的迟到 close：新连接已在处理
       this.#setStatus(false);
       if (!this.#closedByUs) {
@@ -243,12 +247,15 @@ export class OneBotClient {
 
   /** 连接活着但 selfInfo 为空时，定期补拉 get_login_info（SnowLuma 慢启动场景）。 */
   #refreshSelfInfoLater() {
-    if (this.#selfInfoTimer) return;
+    if (this.#selfInfoTimer || this.#closedByUs) return;
+    const source = this.socket;
     const timer = setTimeout(async () => {
       this.#selfInfoTimer = null;
       if (!this.connected || this.selfInfo) return;
       try {
-        this.selfInfo = await this.call('get_login_info');
+        const info = await this.call('get_login_info');
+        if (source !== this.socket || !this.connected) return;
+        this.selfInfo = info;
         if (this.selfInfo) this.#setStatus(true);   // 触发一次状态广播，UI 拿到账号信息
       } catch { /* 还没就绪就等下一轮事件驱动；下一条消息到达时 open 流程不会再补 —— 靠这个定时器最多再试一次 */ }
     }, SELF_INFO_RETRY_MS);
@@ -278,6 +285,7 @@ export class OneBotClient {
     try {
       res = await fetch(`${this.httpUrl}/${action}`, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           ...(this.httpToken ? { authorization: `Bearer ${this.httpToken}` } : {})
@@ -294,15 +302,16 @@ export class OneBotClient {
         ? `OneBot ${action} 超时（${Math.round(limit / 1000)} 秒未完成）：${cause}`
         : `OneBot ${action} 请求失败：${cause}`);
     }
+    const body = await res.json().catch(() => null);
     if (!res.ok) {
-      const hint = res.status === 426
-        ? '（HTTP 426：httpUrl 可能指向了 WebSocket 端口，请检查 snowluma.httpUrl 是否为 OneBot HTTP API 地址）'
-        : '';
-      throw new Error(`OneBot ${action} HTTP ${res.status}${hint}`);
+      const hint = [401, 403].includes(res.status) ? '，请检查 OneBot HTTP 令牌'
+        : res.status === 426 ? '，请检查是否误填了 WebSocket 端口'
+        : String(body?.wording || body?.message || '').slice(0, 200);
+      throw new Error('OneBot ' + action + ' HTTP ' + res.status + hint);
     }
-    const body = await res.json().catch(() => ({}));
-    if (body.status !== 'ok' && body.retcode !== 0) {
-      throw new Error(`OneBot ${action} 失败: retcode=${body.retcode ?? body.status} ${body.wording ?? ''}`);
+    if (!body || (body.retcode != null ? body.retcode !== 0 : body.status !== 'ok') || body.status === 'failed') {
+      const reason = String(body?.wording || body?.message || '无有效响应').slice(0, 240);
+      throw new Error('OneBot ' + action + ' 失败: retcode=' + (body?.retcode ?? body?.status ?? '?') + ' ' + reason);
     }
     return body.data;
   }

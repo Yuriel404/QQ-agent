@@ -320,7 +320,7 @@ export async function bootApp({ config = {}, script = [] } = {}) {
     },
     webSearch: { enabled: true, searchUrl: `http://127.0.0.1:${onebotHttpPort}/search`, maxResults: 6 },
     security: { allowPrivateImageHosts: false },
-    snowluma: { wsUrl: `ws://127.0.0.1:${onebotWsPort}`, httpUrl: `http://127.0.0.1:${onebotHttpPort}`, accessToken: '' },
+    snowluma: { adapter: 'legacy', wsUrl: `ws://127.0.0.1:${onebotWsPort}`, httpUrl: `http://127.0.0.1:${onebotHttpPort}`, accessToken: '' },
     persona: { botName: '覆盖Bot', participation: 'medium', roleText: '你是覆盖测试群里的机器人。' },
     allow: { groups: ['456'], private: ['777'] },
     deny: { groups: [], private: [] },

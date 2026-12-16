@@ -531,12 +531,13 @@ export async function loadPlugins({ log = console.log, roots = null } = {}) {
  * 因此整体重新扫描；但**不会**清空工具注册表 —— 逐个 Skill 注册时会覆盖同 id，
  * 旧 Skill 若已删除则需要显式清理，所以先按现存目录对比出被删除的 id。
  */
-export function watchPlugins({ log = console.log, onReload, roots: rootsOpt = null } = {}) {
+export function watchPlugins({ log = console.log, onReload, reload, roots: rootsOpt = null } = {}) {
   const skillsRoot = rootsOpt?.skills ? path.resolve(rootsOpt.skills) : SKILLS_DIR;
   const pluginsRoot = rootsOpt?.plugins ? path.resolve(rootsOpt.plugins) : PLUGINS_DIR;
   const roots = [skillsRoot, pluginsRoot].filter((d) => fs.existsSync(d));
   if (!roots.length) return null;
 
+  let closed = false;
   let reloadTimer = null;
   let reloading = false;      // 重入保护：一次 reload 超 500ms 时，防抖计时器可能再触发第二次
   let pendingAgain = false;   // reload 期间又来了变化 → 结束后再补一轮
@@ -546,7 +547,8 @@ export function watchPlugins({ log = console.log, onReload, roots: rootsOpt = nu
     reloading = true;
     try {
       log(`[skill] 检测到变化：${filename || ''}，重新扫描…`);
-      const result = await loadPlugins({ log, roots: { skills: skillsRoot, plugins: pluginsRoot } });
+      const result = reload ? await reload() : await loadPlugins({ log, roots: { skills: skillsRoot, plugins: pluginsRoot } });
+      if (closed) return;
       if (typeof onReload === 'function') onReload(result);
     } catch (error) {
       log(`[skill] 热重载失败：${error?.message ?? error}`);
@@ -556,6 +558,7 @@ export function watchPlugins({ log = console.log, onReload, roots: rootsOpt = nu
     }
   };
   const scheduleReload = (filename) => {
+    if (closed) return;
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => { runReload(filename).catch(() => {}); }, 500);
   };
@@ -568,7 +571,11 @@ export function watchPlugins({ log = console.log, onReload, roots: rootsOpt = nu
     }
   }
   log(`[skill] 热重载已启用（监听 ${roots.map((r) => path.basename(r)).join(' + ')}）`);
-  return { close: () => { for (const w of watchers) { try { w.close(); } catch { /* ignore */ } } } };
+  return { close() {
+    closed = true;
+    clearTimeout(reloadTimer);
+    for (const w of watchers) w.close();
+  } };
 }
 
 /** 卸载一个 Skill（含工具回收）。 */

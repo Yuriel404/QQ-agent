@@ -43,6 +43,15 @@ const status = {
 };
 
 let timer = null;
+let generation = new AbortController();
+
+export function stopPriceFeed() {
+  clearInterval(timer);
+  timer = null;
+  generation.abort();
+  generation = new AbortController();
+  status.enabled = false;
+}
 
 /** 校验并规范化一条价格条目；不合格返回 null。 */
 function normEntry(v) {
@@ -138,6 +147,7 @@ function writeDiskCache(url, prices) {
  * @returns {Promise<object>} 最新状态
  */
 export async function refreshPriceFeed() {
+  const { signal } = generation;
   // 生产地址固定；测试可通过显式 API 注入本地 fixture，不暴露给 UI/配置。
   const url = testOverrideUrl || FIXED_PRICE_REMOTE_URL;
   status.url = url;
@@ -147,10 +157,15 @@ export async function refreshPriceFeed() {
     return priceFeedStatus();
   }
   status.enabled = true;
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  const timeout = setTimeout(cancel, FETCH_TIMEOUT_MS);
+  signal.addEventListener('abort', cancel, { once: true });
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const res = await fetch(url, { signal: request.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json().catch(() => { throw new Error('返回的不是合法 JSON'); });
+    if (signal.aborted) return priceFeedStatus();
     const norm = normalizePriceFeed(data);
     if (!norm) throw new Error('JSON 里没有可用的价格条目');
     applyPrices(norm.prices, 'remote');
@@ -159,9 +174,13 @@ export async function refreshPriceFeed() {
     status.dropped = norm.dropped;
     writeDiskCache(url, norm.prices);
   } catch (error) {
+    if (signal.aborted) return priceFeedStatus();
     status.ok = false;
     status.error = String(error?.cause?.message ?? error?.message ?? error);
     // 失败不清表：继续用远程缓存/内置表，下次重试
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', cancel);
   }
   return priceFeedStatus();
 }
@@ -177,13 +196,13 @@ export async function refreshPriceFeed() {
 export function initPriceFeed() {
   // 价格表地址固定为官网公开地址；内部测试 override 不由 UI/配置传入。
   const url = testOverrideUrl || FIXED_PRICE_REMOTE_URL;
-  if (timer) { clearInterval(timer); timer = null; }
+  if (timer && status.url === url && status.enabled) return;
+  if (timer) stopPriceFeed();
   if (!url) {
     status.url = '';
     status.enabled = false;
     return;
   }
-  if (status.url === url && status.enabled) return;   // 同 URL 已初始化过
   status.url = url;
   status.enabled = true;
   applyDiskCache(url);            // 先用缓存顶上，拉到新的再覆盖

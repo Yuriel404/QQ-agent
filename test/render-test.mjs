@@ -138,7 +138,7 @@ const ctx = vm.createContext(sandbox);
   const sections = [
     'renderSettingsSection', 'renderApiSection', 'renderSearchSection',
     'renderMemorySettingsSection', 'renderPersonaSection', 'renderAllowSection',
-    'renderChatSection', 'renderDesktopSection', 'renderOnebotSection',
+    'renderChatSection', 'renderInterfaceSection', 'renderOnebotSection',
     'renderHealthCard', 'renderSkillsPage', 'renderPluginsPage'
   ];
 

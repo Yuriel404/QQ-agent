@@ -98,7 +98,9 @@ export class StickerManager {
     this.syncing = (async () => {
       try {
         const count = Math.min(500, Math.max(1, Number(getConfig().sticker?.promptMaxStickers) * 10 || 100));
-        const data = await this.onebot.call('fetch_custom_face_detail', { count });
+        const data = this.onebot.listFaces
+          ? await this.onebot.listFaces(this.entries)
+          : await this.onebot.call('fetch_custom_face_detail', { count });
         const fetched = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : null);
         if (!fetched) throw new Error('fetch_custom_face_detail 返回 data 不是数组');
         // 只有拿到合法数组才合并，避免异常响应清空本地库
@@ -201,13 +203,7 @@ export class StickerManager {
   /**
    * 收藏一条消息里的图片。
    *
-   * 2026-09-26 起**必定调用 add_custom_face 入 QQ 收藏**（QQ 客户端里
-   * "把图片变成自己的表情"的同款能力）：QQ 侧托管后图片永久有效 —— 不怕
-   * 图床 rkey 过期、不怕部署目录搬家。此前只做本地转存，直链一过期就产生
-   * "收藏成功却永远发不出去"的僵尸条目（现场实测直链 400），搬家后历史条目
-   * 还会集体失效。流程：取字节 → 本地转存（双保险）→ add_custom_face（必定）
-   * → 备注回写 → 定可发地址。QQ 入库失败不阻断本地收藏，但会在返回里如实
-   * 标注（qqCollectError）。
+   * LLBot 提供只读的 QQ 收藏列表。新收藏保存在本地，兼容网关可额外写回 QQ。
    */
   async collect(messageId, { url, note = '', file = '' } = {}) {
     if (!getConfig().sticker?.collectEnabled) throw new Error('收藏表情功能未开启');
@@ -234,10 +230,12 @@ export class StickerManager {
       catch (error) { console.warn(`[sticker] 本地转存写盘失败: ${error?.message ?? error}`); }
     }
 
-    // ③ QQ 原生收藏（必定调用）：有字节走 base64；没字节把 url 交给 QQ 服务端自取
+    const canWrite = this.onebot.supportsFaceWrite !== false;
     let emojiId = String(existing?.emojiId || '').trim();
     let qqCollectError = '';
-    if (!emojiId) {
+    if (!canWrite && !emojiId) {
+      qqCollectError = '当前网关未提供 QQ 原生收藏写入接口';
+    } else if (!emojiId) {
       try {
         const addRef = bytes ? `base64://${bytes.toString('base64')}` : url;
         const ret = await this.onebot.call('add_custom_face', { file: addRef });
@@ -249,14 +247,14 @@ export class StickerManager {
     }
 
     // ④ 备注写进 QQ 收藏（best-effort，QQ 面板里能看到这条备注）
-    if (emojiId && noteText) {
+    if (canWrite && emojiId && noteText) {
       try { await this.onebot.call('modify_custom_face', { emoji_id: emojiId, desc: noteText.slice(0, 20) }); }
       catch { /* 备注失败不影响收藏 */ }
     }
 
     // ⑤ 定"当前可发送"的地址：本地转存 > QQ 收藏回查的长效表情 url > 原 url（僵尸）
     let sendUrl = localFile;
-    if (!sendUrl && emojiId) {
+    if (canWrite && !sendUrl && emojiId) {
       try {
         const list = await this.onebot.call('fetch_custom_face_detail', { count: 200 });
         const items = Array.isArray(list) ? list : (Array.isArray(list?.data) ? list.data : []);

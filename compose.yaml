@@ -34,5 +34,5 @@ volumes:
 
 networks:
   default:
-    name: astrabot_network
+    name: "${QQ_AGENT_NETWORK:-astrabot_network}"
     external: true

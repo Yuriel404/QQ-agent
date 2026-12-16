@@ -661,10 +661,10 @@ function mountActiveConfigEditor(root) {
  */
 function detectProjectRoot() {
   const dir = String(state.status?.dataDir || '');
-  if (!dir) return '';
+  if (!dir || dir.startsWith('/var/lib/qq-agent/')) return '';
   const norm = dir.replace(/[\\/]+$/, '');
   const m = /[\\/]data(-\d+)?$/i.exec(norm);
-  return m ? norm.slice(0, m.index) : norm;
+  return m ? norm.slice(0, m.index) : '';
 }
 
 function buildModuleCreationPrompt(kind) {
@@ -680,7 +680,7 @@ function buildModuleCreationPrompt(kind) {
     ? `这个项目就安装在我电脑的这个文件夹里（直接用，不用再找）：
 ${root}
 文档在它下面的 doc/extend_development/ 里，技能/插件目录分别是它下面的 skills/ 和 plugins/。`
-    : `先问我一句"QQ Agent 装在哪个文件夹"（我不知道的话，就找桌面或开始菜单里的「QQ Agent」快捷方式 → 右键 → 打开文件所在位置）。拿到项目文件夹后再继续。`;
+    : `先确认 QQ Agent 的源码路径。若使用 Docker，请核对 Compose 中 skills 和 plugins 在宿主机上的挂载目录。`;
   return `我电脑上有一个叫「QQ Agent」的 QQ 机器人项目，我想给它加一个新功能，但我不会写代码。请你帮我从头到尾做完，包括把文件放到位。下面是给你的完整工作说明：
 
 【第零步：定位项目】
@@ -691,7 +691,7 @@ ${locateBlock}
 - skill-development.md（技能开发规范）
 - plugin-development.md（插件开发规范）
 - skill-reference.md（API 完整参考，必读）
-- 如果要操作 QQ 本身（查群成员、禁言、发文件等），还要读 snowluma-capabilities.md
+- 如果要操作 QQ 本身（查群成员、禁言、发文件等），先读 doc/kernel.md 并核对 LLBot 接口文档。只有使用旧网关时才参考 snowluma-capabilities.md
 先读完再动手。文档里写全了格式要求、API 用法和常见的坑，不按文档做的产物会静默失效（不报错、就是没反应）。
 
 【第二步：搞清楚我要什么】
@@ -733,7 +733,7 @@ function openCreateModuleGuide(kind) {
            <button class="btn" id="cmg-close">关闭</button>`
   });
   overlay.querySelector('#cmg-copy')?.addEventListener('click', async () => {
-    // clipboard API 在 Electron 里稳；失败回落到选中文本让用户 Ctrl+C
+    // 浏览器拒绝剪贴板访问时回退到手动复制
     let ok = false;
     try {
       await navigator.clipboard.writeText(prompt);

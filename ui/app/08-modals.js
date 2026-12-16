@@ -1105,7 +1105,7 @@ async function openWhitelistPicker(kind) {
     return;
   }
   if (!list?.length) {
-    $('#pick-result').textContent = isGroups ? '没拉到群列表（检查 SnowLuma）' : '没拉到好友列表';
+    $('#pick-result').textContent = isGroups ? '没拉到群列表（检查 OneBot 网关）' : '没拉到好友列表';
     return;
   }
   // 群名进补底缓存：分群按钮等处只显示群名，靠这份名字辨识
@@ -1381,12 +1381,7 @@ async function saveConfig({ quiet = false } = {}) {
     };
   }
 
-  if (sec === 'desktop') {
-    patch.server = {
-      ...c.server,
-      autoStart: chk('#cfg-autostart', !!c.server?.autoStart),
-      closeToTray: chk('#cfg-closetray', c.server?.closeToTray !== false)
-    };
+  if (sec === 'interface') {
     patch.ui = {
       ...(c.ui || {}),
       // 主题在点选项时就已应用并写入 localStorage，这里把它一并存到后端以便跨设备保留
@@ -1394,7 +1389,7 @@ async function saveConfig({ quiet = false } = {}) {
       showVision: chk('#cfg-showvision', c.ui?.showVision !== false),
       refreshMs: Number(val('#cfg-refreshms', c.ui?.refreshMs ?? 15000)) || 15000
     };
-    // memberNotes 不在这里收集：desktop 区块没有备注编辑入口，把 state.config
+    // memberNotes 不在这里收集：interface 区块没有备注编辑入口，把 state.config
     // 里的旧快照整体 POST 一遍是"副本回写"——后端运行时删掉的备注会被旧快照
     // 复活（deepMerge 按键覆盖，删掉的键不会消失）。备注的唯一写入口是
     // 「成员备注」模态框（直接 POST 增量 patch），这里不写 = deepMerge 保留现值。
@@ -1412,8 +1407,7 @@ async function saveConfig({ quiet = false } = {}) {
     const enteredWsToken = val('#cfg-obtoken', '').trim();
     const enteredHttpToken = val('#cfg-obhttptoken', '').trim();
     patch.snowluma = {
-      dir: val('#cfg-snowlumadir', c.snowluma?.dir || '').trim(),
-      autoLaunch: chk('#cfg-snowlumalaunch', !!c.snowluma?.autoLaunch),
+      adapter: val('#cfg-obadapter', c.snowluma?.adapter || 'llbot'),
       wsUrl: val('#cfg-wsurl', c.snowluma?.wsUrl || '').trim(),
       httpUrl: val('#cfg-httpurl', c.snowluma?.httpUrl || '').trim(),
       ...(enteredWsToken && enteredWsToken !== '******' ? { accessToken: enteredWsToken } : {}),

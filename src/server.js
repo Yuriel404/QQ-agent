@@ -1,5 +1,5 @@
-// headless 入口：node src/server.js（不带 Electron 窗口，浏览器访问控制台）
-import { createApp } from './app.js';
+// Node 服务入口，浏览器访问控制台。
+import { createApplication } from './kernel/composition.js';
 
 process.on('unhandledRejection', (error) => console.error('[未处理异常]', error));
 // 未捕获异常后进程处于未定义状态（定时器丢失/连接悬空），记录后退出，
@@ -9,7 +9,7 @@ process.on('uncaughtException', (error) => {
   process.exit(1);
 });
 
-const app = createApp({
+const app = createApplication({
   onGeneratedConsoleToken(token) {
     if (!process.stdout.isTTY) {
       throw new Error('非交互启动请设置 QQ_AGENT_CONSOLE_TOKEN 或 server.token');

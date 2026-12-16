@@ -25,8 +25,6 @@ $$('.tab').forEach((tab) => {
     // 启动 loading：先等 HTTP 服务可用（页面可能先于服务打开）
     setLoadingStatus('正在启动 QQ Agent 服务…');
     await bootLoop();
-    runUpdateCheck();                                 // 启动时静默查一次（失败不打扰）
-    setInterval(() => runUpdateCheck(), 3600_000);    // 之后每小时查一次
 
     // 主题：以后端配置为准（跨设备同步），仅当后端确实存过才覆盖本地
     try {

@@ -30,18 +30,11 @@ try {
   });
   const routes = createRoutes({
     readBody: async (req) => req,
-    snowlumaDir: () => dir,
-    snowlumaWebuiUrl: () => 'http://localhost'
   });
   const json = (_, status, data) => ({ status, data });
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-  try {
-    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
-    for (const pattern of ['/api/open-data-dir', '/api/snowluma/open-folder', '/api/snowluma/open-webui']) {
-      const route = routes.find((r) => r.pattern === pattern);
-      assert.equal((await route.handler({ json })).status, 501);
-    }
-  } finally { Object.defineProperty(process, 'platform', platform); }
+  for (const pattern of ['/api/open-data-dir', '/api/snowluma/open-folder', '/api/snowluma/open-webui', '/api/update-check']) {
+    assert.equal(routes.some(r => r.pattern === pattern), false);
+  }
   const requests = [];
   globalThis.fetch = async (url, options) => {
     const key = new Headers(options.headers).get('authorization');

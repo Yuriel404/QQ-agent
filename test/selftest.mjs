@@ -49,7 +49,7 @@ async function waitFor(fn, timeoutMs = 8000, label = 'condition') {
 
 // ── Mock OneBot（HTTP + WS） ──
 function createMockOneBotHttp() {
-  const state = { sends: [], pokes: [] };
+  const state = { sends: [], pokes: [], forwardIds: [] };
   const TINY_PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
   const server = http.createServer(async (req, res) => {
     const body = await readBody(req);
@@ -66,14 +66,15 @@ function createMockOneBotHttp() {
     if (action === 'get_msg') return reply({ sender: { card: '被引用者', nickname: '被引用者' }, message: [{ type: 'text', data: { text: '被引用的原话' } }] });
     // 合并转发：按消息 id 返回两段记录（一段文字、一段带图）——测展开链路
     if (action === 'get_forward_msg') {
+      state.forwardIds.push(body.message_id);
       return reply({
         messages: [
-          { user_id: 1001, time: 1000, message_id: 9001, sender: { user_id: 1001, nickname: '转发者A', card: '' }, message: [{ type: 'text', data: { text: '第一段转发内容，谁懂' } }] },
+          { user_id: 1001, time: 1000, message_id: 9001, sender: { user_id: 1001, nickname: '转发者A', card: '' }, content: [{ type: 'text', data: { text: '第一段转发内容，谁懂' } }] },
           { user_id: 1002, time: 1001, message_id: 9002, sender: { user_id: 1002, nickname: '转发者B', card: '' }, message: [{ type: 'image', data: { url: `http://127.0.0.1:${PORTS.onebotHttp}/img.png`, summary: '[图片]', file: 'fwd.png' } }] }
         ]
       });
     }
-    if (action === 'fetch_custom_face_detail') return reply([{ emoji_id: 'st1', res_id: 'st1', md5: 'aaa', desc: '滑稽', url: `http://127.0.0.1:${PORTS.onebotHttp}/img.png` }]);
+    if (action === 'fetch_custom_face') return reply([`http://127.0.0.1:${PORTS.onebotHttp}/img.png`]);
     if (action.startsWith('search')) {
       // 模拟 Bing 结果页（b_algo 块结构）
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -460,7 +461,7 @@ refs:
   assert.ok(stickers.entries.length >= 1, '从 mock OneBot 同步到收藏表情');
   // 6a. 本地/内网地址的图片必须被拒绝（防护生效即"不发送"）
   llm.state.script.push(
-    { toolCalls: [{ name: 'send_sticker', args: { stickerId: 'st1' } }] },
+    { toolCalls: [{ name: 'send_sticker', args: { stickerId: stickers.entries[0].id } }] },
     { content: 'ok' }
   );
   pushGroupMsg(111, '张三', '来个表情', 9006);
@@ -1404,6 +1405,7 @@ refs:
       const hit = list.find((m) => m.mid === 9300);
       return hit && String(hit.text).includes('合并转发') ? hit : null;
     }, 8000, '合并转发消息入档并展开');
+    assert.equal(onebotHttp.state.forwardIds.at(-1), 'fwd-test-1', '自动展开时 message_id 应为字符串');
     assert.ok(msgs.text.includes('[合并转发 共2条]'), '应有合并转发头');
     assert.ok(msgs.text.includes('转发者A(QQ:1001): 第一段转发内容，谁懂'), '应展开文字节点（发言人带 QQ 号）');
     assert.ok(msgs.text.includes('转发者B'), '应展开带图节点');
@@ -1416,23 +1418,25 @@ refs:
   // ── 场景 37：read_forward 工具（占位符消息按需展开 + 写回存档）──
   {
     // 模拟"功能上线前入库的老占位符消息"：直接塞一条未展开的转发
+    const mid = -2016520624;
     app.store.appendIncoming('group:456', {
-      mid: 9400, ts: Date.now(), senderId: '115', senderName: '孙七',
+      mid, ts: Date.now(), senderId: '115', senderName: '孙七',
       text: '[转发消息 id=oldExpiredResId]'
     });
     const { buildToolDefs } = await import('../src/tools.js');
     const tool = buildToolDefs().find((t) => t.id === 'read_forward' || t.name === 'read_forward');
     assert.ok(tool, 'read_forward 工具必须存在');
     const ctx = { chatKey: 'group:456', store: app.store, onebot: app.onebot };
-    const r = await tool.execute(ctx, { messageId: 9400 });
+    const r = await tool.execute(ctx, { messageId: mid });
+    assert.equal(onebotHttp.state.forwardIds.at(-1), '-2016520624', '按需展开应保留负号并发送字符串');
     assert.ok(!r.isError, `工具应成功：${r.content}`);
     assert.ok(r.content.includes('第一段转发内容'), '工具应返回展开后的转发内容');
     // 写回存档：占位符被永久升级
-    const entry = app.store.findByMid('group:456', 9400);
+    const entry = app.store.findByMid('group:456', mid);
     assert.ok(entry.text.startsWith('[合并转发 共2条]'), '存档应被升级为展开文本');
     assert.ok((entry.media || []).some((x) => x.file === 'fwd.png'), '存档应补上转发里的图片');
     // 再次调用：读存档，不再请求 QQ（返回 note）
-    const r2 = await tool.execute(ctx, { messageId: 9400 });
+    const r2 = await tool.execute(ctx, { messageId: mid });
     assert.ok(String(r2.content).includes('读的是存档'), '二次调用应直接读存档');
     // 错误 id：给可见 id 提示而不是让模型瞎猜
     const r3 = await tool.execute(ctx, { messageId: 999999 });

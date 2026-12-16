@@ -19,9 +19,7 @@ const c = createChecker('HTTP 接口层覆盖');
 
 const ctx = await bootApp({
   config: {
-    // 指向不存在的目录：让 /api/snowluma/launch 走"找不到"分支，
-    // 避免测试真的去拉起用户的 SnowLuma。
-    snowluma: { dir: path.join(ROOT, '__no_such_snowluma__'), accessToken: '' },
+    snowluma: { accessToken: '' },
     api: {
       baseUrl: '', apiKey: '', model: 'test-model-a', priceRemoteUrl: '', vision: true,
       temperature: 0.7, maxRounds: 6, priceInputPerM: 2, priceOutputPerM: 8
@@ -52,10 +50,10 @@ const hit = async (method, p, opts) => {
 // ── 1. 状态 / 用量 / 价格 ────────────────────────────────────────────────
 c.section('1. 状态 / 用量 / 价格');
 {
-  await c.check('GET /api/status：返回 onebot/snowluma/orchestrator/usage 等关键块', async () => {
+  await c.check('GET /api/status：返回 onebot/orchestrator/usage 等关键块', async () => {
     const r = await hit('GET', '/api/status');
     assert.equal(r.status, 200);
-    for (const k of ['onebot', 'snowluma', 'orchestrator', 'usage', 'cost', 'paused', 'dataDir']) {
+    for (const k of ['onebot', 'orchestrator', 'usage', 'cost', 'paused', 'dataDir']) {
       assert.ok(k in r.data, `status 缺少字段 ${k}`);
     }
     assert.equal(r.data.onebot.connected, true, 'mock OneBot 应已连接');
@@ -116,13 +114,6 @@ c.section('1. 状态 / 用量 / 价格');
     assert.ok(r.data && typeof r.data === 'object');
   });
 
-  await c.check('GET /api/update-check：联网检查更新，失败也返回结构化结果', async () => {
-    const r = await hit('GET', '/api/update-check');
-    assert.equal(r.status, 200, `应 200（失败也走 ok:false），实际 ${r.status}`);
-    assert.ok('ok' in r.data, '应返回 ok 字段');
-    assert.ok('current' in r.data, '应返回当前版本');
-    assert.ok(r.data.ok === true ? typeof r.data.hasUpdate === 'boolean' : true, '成功时应给出 hasUpdate');
-  });
 }
 
 // ── 2. 配置接口 ──────────────────────────────────────────────────────────
@@ -259,6 +250,24 @@ c.section('4. Skill / 工具');
     assert.equal(r.status, 404);
   });
 
+
+  await c.check('手动重载扩展，清理时保护已安装的技能', async () => {
+    const r = await hit('POST', '/api/skills/reload');
+    assert.equal(r.status, 200);
+    assert.ok(r.data.loaded.includes('cross-chat-memory'));
+    const result = await hit('POST', '/api/skills/cleanup', {
+      body: { ids: ['cross-chat-memory', 'missing-test-skill'] }
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data.skipped, ['cross-chat-memory']);
+    assert.deepEqual(result.data.removed, ['missing-test-skill']);
+  });
+
+  await c.check('中止不存在的会话返回冲突', async () => {
+    const r = await hit('POST', '/api/sessions/missing-test-session/abort');
+    assert.equal(r.status, 409);
+    assert.equal(r.data.ok, false);
+  });
 
   await c.check('GET /api/skills/capabilities：每个能力都有可解释的可用性', async () => {
     const r = await hit('GET', '/api/skills/capabilities');
@@ -784,48 +793,14 @@ c.section('9. 日志');
   });
 }
 
-// ── 10. 进程管理（只测安全分支） ─────────────────────────────────────────
-c.section('10. 进程管理（安全分支）');
-{
-  await c.check('GET /api/snowluma/logs：返回日志数组', async () => {
-    const r = await hit('GET', '/api/snowluma/logs');
-    assert.equal(r.status, 200);
-    assert.ok(Array.isArray(r.data.logs));
-  });
-
-  await c.check('POST /api/snowluma/launch：目录不存在时给出明确错误而不是崩溃', async () => {
-    const r = await hit('POST', '/api/snowluma/launch');
-    assert.ok(r.status === 400 || r.status === 200, `应返回结构化结果，实际 ${r.status}`);
-    assert.ok(r.data, '应有响应体');
-    assert.ok(r.data.ok === false || r.data.alreadyRunning, '不应误报成功启动');
-  });
-
-  await c.check('POST /api/snowluma/stop：未启动时安全返回', async () => {
-    const r = await hit('POST', '/api/snowluma/stop');
-    assert.ok(r.status === 200, `应 200，实际 ${r.status}`);
-    assert.ok(r.data && r.data.ok !== false, '应有结构化响应');
-  });
-
-  await c.check('GET /api/qq-portable/status：返回安装/运行状态', async () => {
-    const r = await hit('GET', '/api/qq-portable/status');
-    assert.equal(r.status, 200);
-    assert.ok(r.data && typeof r.data === 'object');
-  });
-
-  await c.check('GET /api/qq-portable/logs：返回日志数组', async () => {
-    const r = await hit('GET', '/api/qq-portable/logs');
-    assert.equal(r.status, 200);
-    assert.ok(Array.isArray(r.data.logs));
-  });
-
-  await c.check('POST /api/qq-portable/launch：未安装时返回 400 且不 spawn', async () => {
-    const r = await hit('POST', '/api/qq-portable/launch');
-    assert.equal(r.status, 400, `未安装应 400，实际 ${r.status}`);
-    assert.equal(r.data.ok, false);
-    assert.ok(/未安装|setup/i.test(r.data.error || ''), `错误信息应说明原因，实际：${r.data.error}`);
+c.section('10. Web 服务边界');
+for (const [method, url] of [['GET', '/api/update-check'], ['POST', '/api/qq-portable/launch'],
+    ['POST', '/api/snowluma/launch'], ['POST', '/api/open-data-dir']]) {
+  await c.check(method + ' ' + url + ' 已移除', async () => {
+    const r = await hit(method, url);
+    assert.equal(r.status, 404);
   });
 }
-
 // ── 11. 本地屏蔽设置 ────────────────────────────────────────────────────
 c.section('11. 本地屏蔽设置');
 await c.check('通过配置接口同时保存群内和全局屏蔽名单', async () => {
@@ -861,9 +836,9 @@ c.section('12. 静态文件与路径穿越防护');
     }
   });
 
-  await c.check('GET /landing.html 可访问（虽是孤儿页面）', async () => {
+  await c.check('桌面发行页 /landing.html 已移除', async () => {
     const r = await request('GET', '/landing.html');
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 404);
   });
 
   await c.check('GET 不存在的静态文件返回 404', async () => {
@@ -1053,13 +1028,7 @@ c.section('14. 破坏性接口（最后执行）');
 // ── 15. 接口覆盖率统计（必须放在最后，才能统计到所有已打过的接口） ──────
 c.section('15. 接口覆盖率统计');
 {
-  // 明确不测的：会在用户桌面弹窗口 / 可能影响用户真实进程
-  const SKIP = new Set([
-    'POST /api/open-data-dir',
-    'POST /api/snowluma/open-folder',
-    'POST /api/snowluma/open-webui',
-    'POST /api/qq-portable/stop'
-  ]);
+  const SKIP = new Set();
 
   await c.check('声明的 API 路由覆盖率 ≥ 90%', async () => {
     const src = fs.readFileSync(path.join(ROOT, 'src', 'routes.js'), 'utf8');

@@ -167,8 +167,7 @@ export const DEFAULT_CONFIG = {
   },
   // SnowLuma / OneBot v11
   snowluma: {
-    dir: '',                   // SnowLuma 程序目录；留空 = 自动探测项目内 ./snowluma
-    autoLaunch: false,         // 应用启动时自动拉起 SnowLuma（未运行时）
+    adapter: 'llbot', // 保留旧配置键，默认对接 Lucky Lillia Bot
     // 第二实例默认连自己的 OneBot 端口（3001/3000 + 偏移），
     // 否则两个实例会同时连到主实例的 SnowLuma，消息被处理两遍。
     wsUrl: `ws://127.0.0.1:${3001 + portOffset()}`,
@@ -352,8 +351,6 @@ export const DEFAULT_CONFIG = {
     host: '127.0.0.1',
     allowedOrigins: [],       // 反代对外的完整来源
     token: '',                // 回环上留空会为本次启动生成随机令牌
-    autoStart: false,         // 开机自启（仅 Electron 桌面端生效）
-    closeToTray: true         // 点关闭 = 最小化到托盘
   },
   ui: {
     // 主题：'dark' | 'light' | 'system'（system = 跟随系统偏好）。

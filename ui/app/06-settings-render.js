@@ -45,8 +45,8 @@ function renderSettingsSidebar() {
     ['persona', '人设'],
     ['allow', '聊天白名单'],
     ['chat', '聊天设置'],
-    ['desktop', '桌面端'],
-    ['onebot', 'OneBot（SnowLuma）'],
+    ['interface', '界面与数据'],
+    ['onebot', 'OneBot 连接'],
     ['tools', '工具与技能']
   ];
   const menuScroll = sidebar.querySelector('.settings-menu')?.scrollLeft || 0;
@@ -57,7 +57,7 @@ function renderSettingsSidebar() {
       <div class="rs-row muted">${state.paused ? '⏸ 已暂停' : (s?.orchestrator?.model ? `模型：${esc(s.orchestrator.model)}` : '模型：未设置')}</div>
     </div>
     <div class="settings-menu">
-      ${menu.map(([id, label]) => `<button class="settings-menu-item ${state.settingsSection === id ? 'active' : ''}" data-section="${id}">${label}${id === 'desktop' && (typeof updateAvailable !== 'undefined' && updateAvailable) ? '<span class="update-dot" title="发现新版本"></span>' : ''}</button>`).join('')}
+      ${menu.map(([id, label]) => `<button class="settings-menu-item ${state.settingsSection === id ? 'active' : ''}" data-section="${id}">${label}</button>`).join('')}
     </div>`;
   const menuElement = sidebar.querySelector('.settings-menu');
   menuElement.scrollLeft = menuScroll;
@@ -154,7 +154,7 @@ function renderSettingsSection(c) {
     persona: () => renderPersonaSection(c),
     allow: () => renderAllowSection(c),
     chat: () => renderChatSection(c),
-    desktop: () => renderDesktopSection(c),
+    interface: () => renderInterfaceSection(c),
     onebot: () => renderOnebotSection(c),
     tools: () => renderToolsSection(c)
   };
@@ -719,13 +719,8 @@ return `
     </div>`;
 }
 
-function renderDesktopSection(c) {
+function renderInterfaceSection(c) {
   return `
-    <h3>桌面端</h3>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-autostart" ${c.server?.autoStart ? 'checked' : ''} />
-      <label for="cfg-autostart">开机自启</label></div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-closetray" ${c.server?.closeToTray !== false ? 'checked' : ''} />
-      <label for="cfg-closetray">点关闭时最小化到托盘</label></div>
     <h3>界面</h3>
     <div class="field"><label>主题</label>
       <div class="theme-picker" id="theme-picker">
@@ -743,7 +738,6 @@ function renderDesktopSection(c) {
     <div class="field"><label>用户数据目录</label>
       <div style="display:flex;gap:8px">
         <input type="text" id="cfg-datadir" readonly value="${esc(state.dataDir || '（加载中…）')}" style="flex:1" />
-        <button class="btn btn-small" id="open-datadir-btn">打开文件夹</button>
       </div>
       <div class="hint">所有用户数据（配置、聊天记录、记忆、表情包）都存在这个目录里。删除后重启应用即为初始形态。</div>
     </div>
@@ -752,26 +746,19 @@ function renderDesktopSection(c) {
       <span class="hint" id="reset-data-hint" style="margin-left:10px"></span>
       <div class="hint" style="margin-top:6px">⚠️ 此操作会删除所有用户数据（配置、聊天记录、记忆、表情包），不可恢复。建议先备份。</div>
     </div>
-    <h3>版本更新</h3>
-    <div class="field"><label>当前版本 <b id="update-current">…</b><span id="update-status-text">${(typeof updateAvailable !== 'undefined' && updateAvailable) ? '<b style="color:var(--orange)">；发现新版本</b>' : '；检查线上是否有新版本'}</span></label>
-      <div style="display:flex;gap:10px;align-items:center">
-        <button class="btn btn-small" id="check-update-btn">检查更新</button>
-        <span class="hint" id="update-hint" style="margin:0"></span>
-      </div></div>`;
+    <div class="hint">当前版本 <b id="update-current">…</b></div>`;
 }
 
 function renderOnebotSection(c) {
   return `
-    <h3 id="settings-onebot">OneBot（SnowLuma）</h3>
-    <div class="hint" style="margin-bottom:10px">SnowLuma 的启动、关闭与日志已移动到顶部「SnowLuma」页签。此处只保留连接配置。</div>
-    <div class="field"><label>SnowLuma 程序目录（留空 = 自动使用项目内 snowluma/ 文件夹）</label>
-      <div style="display:flex;gap:8px">
-        <input type="text" id="cfg-snowlumadir" value="${esc(c.snowluma.dir || '')}" style="flex:1" />
-        <button class="btn btn-small" id="open-snowluma-btn">打开文件夹</button>
-      </div>
-      <div class="hint" id="snowluma-hint"></div></div>
-    <div class="checkbox-row"><input type="checkbox" id="cfg-snowlumalaunch" ${c.snowluma.autoLaunch ? 'checked' : ''} />
-      <label for="cfg-snowlumalaunch">QQ Agent 启动时自动拉起 SnowLuma（未运行时）</label></div>
+    <h3 id="settings-onebot">OneBot 连接</h3>
+    <div class="field"><label for="cfg-obadapter">协议适配器</label>
+      <select id="cfg-obadapter">
+        <option value="llbot">Lucky Lillia Bot · OneBot 11</option>
+        <option value="legacy" ${c.snowluma.adapter === 'legacy' ? 'selected' : ''}>兼容模式 · SnowLuma</option>
+      </select>
+    </div>
+    <div class="hint">请在 Lucky Lillia Bot 的 @luckylillia-dev/plugin-onebot11 中开启 HTTP 服务和正向 WebSocket，消息格式选择数组。保存后重启 QQ Agent。</div>
     <div class="field-row">
       <div class="field"><label>WebSocket 地址（收消息）</label><input type="text" id="cfg-wsurl" value="${esc(c.snowluma.wsUrl)}" /></div>
       <div class="field"><label>HTTP 地址（发消息）</label><input type="text" id="cfg-httpurl" value="${esc(c.snowluma.httpUrl)}" /></div>
@@ -780,7 +767,7 @@ function renderOnebotSection(c) {
           <input type="password" id="cfg-obtoken" value="${esc(c.snowluma?.hasAccessToken ? '******' : '')}" placeholder="输入新令牌可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
           <button class="btn btn-small" id="cfg-obtoken-toggle" type="button">显示</button>
         </div></div>
-      <div class="field"><label>HTTP 令牌（与 WS 不同时填；SnowLuma 默认分开）</label>
+      <div class="field"><label>HTTP 令牌（与 WS 不同时填；未填时沿用 WS 令牌）</label>
         <div style="display:flex;gap:8px">
           <input type="password" id="cfg-obhttptoken" value="${esc(c.snowluma?.hasHttpAccessToken ? '******' : '')}" placeholder="输入新令牌可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
           <button class="btn btn-small" id="cfg-obhttptoken-toggle" type="button">显示</button>

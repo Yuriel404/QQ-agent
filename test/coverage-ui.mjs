@@ -19,7 +19,6 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const css = read('ui/style.css');
 const html = read('ui/index.html');
-const landing = read('ui/landing.html');
 // M9 拆分：静态扫描面向全部 12 段拼接后的完整代码（与浏览器实际执行的集合一致）
 const appJs = (await import('./_ui-load.mjs')).loadUiAppCode().code;
 
@@ -145,26 +144,12 @@ await c.check('index.html 的本地资源引用全部存在', () => {
   }
 });
 
-await c.check('landing.html 的本地资源引用全部存在（曾经引用过不存在的 /assets/theme.*）', () => {
-  // ⚠️ landing.html 是**部署到官网**的落地页：/assets/theme.* 是站点级主题包，
-  // 存在于服务器上而不在本仓库 ui/ 下（本地直开由 .no-theme 兜底，见页面注释）。
-  // 站级资源只校验路径前缀；与页面同目录的相对资源必须本地存在。
-  assert.ok(landing.includes('/assets/theme.js') && landing.includes('/assets/theme.css'), '产品页应引用站点主题');
-  assert.ok(landing.includes('no-theme'), '本地预览应有备用样式');
-  for (const u of localRefs(landing)) {
-    if (/^\/(assets|vendor)\//.test(u)) continue;   // 站级资源，服务器侧存在
-    if (u.startsWith('/')) {
-      assert.fail(`landing.html 不应引用其它本地根路径资源：${u}`);
-    } else {
-      const p = path.join(ROOT, 'ui', u);
-      assert.ok(fs.existsSync(p), `landing.html 引用了不存在的同目录资源：${u}`);
-    }
-  }
+await c.check('Web 控制台不再发起程序更新或桌面控制请求', () => {
+  assert.doesNotMatch(appJs, /\/api\/(update-check|qq-portable|snowluma\/launch|open-data-dir)/);
+  assert.ok(html.includes('data-tab="logs"'));
 });
 
-await c.check('两个页面的主题机制统一：data-theme + qqa-theme', () => {
-  // landing.html 跟随**主站**的主题约定（localStorage 'theme' 键 + html.light/dark），
-  // 与控制台（qqa-theme 键）是两套刻意的口径 —— 只对 index.html 校验控制台约定。
+await c.check('控制台使用 data-theme 和 qqa-theme', () => {
   for (const [name, src] of [['index.html', html]]) {
     assert.ok(/qqa-theme/.test(src), `${name} 未使用 qqa-theme 键`);
     assert.ok(/data-theme/.test(src), `${name} 未使用 data-theme 属性`);
@@ -219,14 +204,6 @@ await c.check('技能页与插件页按 kind 隔离（不会把插件渲染进�
     `条目过滤没有按 kind 判型：${m[1]}`);
 });
 
-await c.check('landing.html 的下载链接带版本号（官网同目录部署，相对路径即可）', () => {
-  // 2026-09-07 起下载链接刻意改为"带版本号的相对路径"（commit e359c29）：
-  // 安装包与落地页同目录部署在官网，相对路径在部署环境有效；
-  // "必须绝对地址"的旧断言是按本地服务口径写的，与部署事实相反。
-  const { artifactName } = JSON.parse(read('package.json')).build;
-  assert.ok(landing.includes(`href="${artifactName}"`), `下载链接应指向构建产物 ${artifactName}`);
-});
-
 // ── 3. vendor 镜像一致性 ─────────────────────────────────────────────────
 c.section('3. vendor 镜像一致性');
 
@@ -265,7 +242,7 @@ await c.check('app.js 里 $(\'#id\') / getElementById 引用的 id 都能被创�
   const DYNAMIC_IDS = new Set([
     // switchHtml(id, …) 生成 id="${id}" 的开关；静态扫描看不到模板内部，按字面量调用豁免
     'cfg-useofficialprice', 'cfg-tools-enabled', 'cfg-imagesend',
-    'cfg-autostart', 'cfg-closetray', 'cfg-showvision',
+    'cfg-showvision',
     'cfg-proactive', 'cfg-sticker', 'cfg-websearch', 'cfg-allowallwhenempty',
     'cfg-mem-consolidate', 'cfg-mem-usechat'
   ]);

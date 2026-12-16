@@ -12,8 +12,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { isChatAllowed } from './chat-access.js';
 import { resolveProviderRequest } from './provider-credentials.js';
 import { getConfig, updateConfig, deepMerge as deepMergeConfig, DATA_DIR } from './config.js';
@@ -36,19 +34,6 @@ import { getSkillConfig, setSkillConfig, setSkillEnabled, listConfiguredSkillIds
 import { availabilityOf, listTools, CATEGORY_META } from './tool-registry.js';
 import { detectDialect as detectThinkingDialect } from './thinking.js';
 
-async function openOnDesktop(target, res, json, payload = {}) {
-  if (process.platform !== 'win32') {
-    return json(res, 501, { ok: false, error: '此操作需要 Windows 桌面。' });
-  }
-  try {
-    const child = spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' });
-    await once(child, 'spawn');
-    child.unref();
-    return json(res, 200, { ok: true, ...payload });
-  } catch (error) {
-    return json(res, 500, { ok: false, error: String(error?.message ?? error) });
-  }
-}
 
 /**
  * 构建路由表。
@@ -59,12 +44,9 @@ export function createRoutes(deps) {
     store, memory, sessions, onebot, orchestrator,
     emit, log,
     // app.js 内部的过程/状态
-    localVersion, compareSemver, UPDATE_INFO_URL,
+    localVersion,
     sanitizeConfig, keyEndpointAllowed, sanitizeProvider,
     readBody,
-    snowlumaDir, snowlumaWsPort, snowlumaWebuiUrl, snowlumaStatus, snowlumaLogs,
-    launchSnowluma, stopSnowluma,
-    qqPortableStatus, qqPortableLogs, launchPortableQQ, stopPortableQQ,
     visionScan,
     buildUsageStats, buildUsageBreakdown,
     reloadSkills
@@ -107,23 +89,9 @@ export function createRoutes(deps) {
         const usage = sessions.todayUsage(dayKey);
         const cfgNow = getConfig();
         const cost = estimateCost(usage, { model: cfgNow.api?.model });
-        // ┚ SnowLuma 运行判定用 WebUI 端口（进程即起即听）。
-        // WS 3001 要等账号登录后才监听，用它判"运行中"会把"起了但未登录"
-        // 误报成"未运行"（进而触发二次拉起 → 双实例管道冲突）。
-        const webuiPort = deps.snowlumaWebuiPort();
-        // 两个端口探测并行：串行时最坏 1.6s（各 800ms 超时），/api/status 每次都卡这么久
-        const [slRunning, obPortOpen] = await Promise.all([
-          deps.isPortOpen('127.0.0.1', webuiPort),
-          deps.isPortOpen('127.0.0.1', snowlumaWsPort())
-        ]);
-        // 诊断：把"连不上"拆成三种用户能看懂的原因（给 UI 就绪度体检用）。
-        let onebotDiagnosis = '';
-        if (!onebot.connected) {
-          if (!slRunning) onebotDiagnosis = 'SnowLuma 未运行：请到 SnowLuma 页签启动';
-          else if (!obPortOpen) onebotDiagnosis = 'SnowLuma 已运行但无账号登录：请在 QQ 里完成登录（登录后数秒内会自动连上）';
-          else if (String(onebot.lastConnectError || '').includes('401')) onebotDiagnosis = '访问令牌不匹配：正在自动轮换重试，若持续出现请在设置里核对 OneBot 令牌';
-          else onebotDiagnosis = onebot.lastConnectError ? `连接失败：${String(onebot.lastConnectError).slice(0, 120)}` : '连接中…';
-        }
+        const onebotDiagnosis = onebot.connected ? '' :
+          /\b(401|403|1008)\b/.test(onebot.lastConnectError || '') ? '请核对 OneBot 访问令牌' :
+          onebot.lastConnectError ? '连接失败：' + String(onebot.lastConnectError).slice(0, 120) : '正在连接外部 OneBot 服务…';
         return json(res, 200, {
           onebot: {
             connected: onebot.connected,
@@ -132,13 +100,6 @@ export function createRoutes(deps) {
             diagnosis: onebotDiagnosis,
             self: onebot.selfInfo ? { userId: onebot.selfId, nickname: onebot.selfNickname } : null
           },
-          snowluma: {
-            dir: snowlumaDir(),
-            running: slRunning,
-            webuiUrl: snowlumaWebuiUrl(),
-            ...snowlumaStatus()
-          },
-          qqPortable: await qqPortableStatus(),
           orchestrator: orchestrator.statusSummary(),
           usage,
           cost,
@@ -149,10 +110,6 @@ export function createRoutes(deps) {
           dataDir: DATA_DIR
         });
       }
-    },
-    {
-      method: 'POST', pattern: '/api/open-data-dir',
-      handler: ({ res, json }) => openOnDesktop(DATA_DIR, res, json, { dir: DATA_DIR })
     },
     {
       method: 'POST', pattern: '/api/reset-data',
@@ -243,83 +200,6 @@ export function createRoutes(deps) {
           current: resolveOfficialPrice(getConfig().api?.model || '')
         });
       }
-    },
-
-    // ── SnowLuma 进程管理 ────────────────────────────────────────────
-    {
-      method: 'POST', pattern: '/api/snowluma/launch',
-      handler: async ({ res, json }) => {
-        try {
-          const result = await launchSnowluma();
-          return json(res, result.ok ? 200 : 400, result);
-        } catch (error) {
-          return json(res, 500, { ok: false, error: String(error?.message ?? error) });
-        }
-      }
-    },
-    {
-      method: 'GET', pattern: '/api/snowluma/logs',
-      handler: async ({ res, json }) => json(res, 200, { logs: snowlumaLogs.slice(-200) })
-    },
-    {
-      method: 'POST', pattern: '/api/snowluma/stop',
-      handler: async ({ res, json }) => {
-        try {
-          const stopped = await stopSnowluma();
-          return json(res, 200, { ok: true, stopped, embedded: snowlumaStatus().embedded, pid: snowlumaStatus().pid });
-        } catch (error) {
-          return json(res, 500, { ok: false, error: String(error?.message ?? error) });
-        }
-      }
-    },
-    {
-      method: 'POST', pattern: '/api/snowluma/open-folder',
-      handler: async ({ res, json }) => {
-        const dir = snowlumaDir();
-        if (!dir) return json(res, 400, { ok: false, error: '找不到 SnowLuma 目录' });
-        return openOnDesktop(dir, res, json);
-      }
-    },
-    {
-      method: 'POST', pattern: '/api/snowluma/open-webui',
-      handler: async ({ res, json }) => {
-        const webuiUrl = snowlumaWebuiUrl();
-        if (!webuiUrl) return json(res, 400, { ok: false, error: '没有找到 SnowLuma WebUI 地址（等日志出现 listening 后再试）' });
-        if (!/^https?:\/\//i.test(webuiUrl) || !URL.canParse(webuiUrl)) return json(res, 400, { ok: false, error: '无效的 WebUI 地址' });
-        return openOnDesktop(new URL(webuiUrl).href, res, json, { webuiUrl });
-      }
-    },
-
-    // ── 便携 QQ 进程管理 ─────────────────────────────────────────────
-    {
-      method: 'POST', pattern: '/api/qq-portable/launch',
-      handler: async ({ res, json }) => {
-        try {
-          const result = await launchPortableQQ();
-          return json(res, result.ok ? 200 : 400, result);
-        } catch (error) {
-          return json(res, 500, { ok: false, error: String(error?.message ?? error) });
-        }
-      }
-    },
-    {
-      method: 'POST', pattern: '/api/qq-portable/stop',
-      handler: async ({ res, json }) => {
-        try {
-          const result = await stopPortableQQ();
-          return json(res, result.ok ? 200 : 400, result);
-        } catch (error) {
-          return json(res, 500, { ok: false, error: String(error?.message ?? error) });
-        }
-      }
-    },
-    {
-      method: 'GET', pattern: '/api/qq-portable/logs',
-      handler: async ({ res, json }) => json(res, 200, { logs: qqPortableLogs.slice(-200) })
-    },
-    {
-      method: 'GET', pattern: '/api/qq-portable/status',
-      handler: async ({ res, json }) => json(res, 200, await qqPortableStatus())
     },
 
     // ── 体检 / 引导 ──────────────────────────────────────────────────
@@ -940,33 +820,11 @@ export function createRoutes(deps) {
       }
     },
 
-    // ── 版本 / 更新 ──────────────────────────────────────────────────
+    // ── 版本 ──────────────────────────────────────────────────
     {
       method: 'GET', pattern: '/api/version',
       handler: async ({ res, json }) => json(res, 200, { version: localVersion() })
     },
-    {
-      method: 'GET', pattern: '/api/update-check',
-      handler: async ({ res, json }) => {
-        const current = localVersion();
-        try {
-          const r = await fetch(UPDATE_INFO_URL, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          const info = await r.json();
-          const latest = String(info.version || '');
-          if (!latest) throw new Error('version.json 缺少 version 字段');
-          return json(res, 200, {
-            ok: true, current, latest,
-            hasUpdate: compareSemver(latest, current) > 0,
-            url: String(info.url || 'https://kondius.cn/qq-agent'),
-            notes: String(info.notes || '')
-          });
-        } catch (error) {
-          return json(res, 200, { ok: false, current, error: String(error?.message ?? error) });
-        }
-      }
-    },
-
     // ── 模型 / 会话 / 存档 ───────────────────────────────────────────
     {
       method: 'GET', pattern: '/api/models',

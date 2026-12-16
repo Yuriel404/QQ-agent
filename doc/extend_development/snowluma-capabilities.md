@@ -1,5 +1,7 @@
 # SnowLuma 能力清单（OneBot v11 接口规范）
 
+> 仅供旧网关兼容模式参考。默认网关请阅读 [LLBot 接入说明](../kernel.md)。
+
 本文档完整记录 SnowLuma 协议端提供的所有 OneBot action，供插件开发者参考。
 
 > 🔗 **写 Skill 的请看这里**：这些接口在 Skill 里**全部可调用**（`ctx.onebot.call(action, params)`，

@@ -4,7 +4,7 @@
 !package-lock.json
 !LICENSE
 !src/*.js
-!src/skills/*.js
+!src/**/*.js
 !ui/*.html
 !ui/*.css
 !ui/*.js
