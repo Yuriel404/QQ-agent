@@ -269,5 +269,15 @@ console.log('\n=== ⑥ 快速滚到底：被节流的尾部事件必须补触发
     `${rowsBefore} -> ${rowsAfter}（没补上就是"滚得快滚不下去"那个 bug）`);
 }
 
+vm.runInContext(`state.chatMessages = [...state.chatMessages, {
+  agentEvent:true, sessionId:'test-1234', ts:99999, text:'<script>test</script>'
+}];`,ctx);
+updateBody(true);
+check('时间线事件可跳转会话并转义 HTML',tbody.innerHTML.includes('data-event-session="test-1234"') &&
+  !tbody.innerHTML.includes('<script>test</script>'));
+vm.runInContext('state.hideAgentEvents = true;',ctx);
+updateBody(true);
+check('隐藏操作后仅显示消息',!tbody.innerHTML.includes('data-event-session'));
+
 console.log('\n' + (fail ? 'FAILED ' + fail : 'ALL PASSED ' + pass));
 process.exit(fail ? 1 : 0);

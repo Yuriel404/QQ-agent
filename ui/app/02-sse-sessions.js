@@ -48,6 +48,7 @@ function connectSSE() {
     try { data = JSON.parse(ev.data); } catch { return; }
     const id = data.sessionId;
     if (!id) return;
+    if (state.tab === 'chats' && data.chatKey === state.currentChatKey && !state.hideAgentEvents) scheduleListReload();
     // SSE 事件本身携带完整会话快照：patch 立即进 state，渲染走合批（见上）
     const patch = {
       id,

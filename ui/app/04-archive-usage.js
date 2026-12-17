@@ -62,10 +62,10 @@ async function loadChatMessages(key, { keepView = false } = {}) {
   const reqId = (state.chatMsgReqId = (state.chatMsgReqId || 0) + 1);
   try {
     // 只取最近 3000 条：10 万条全量拉取 + JSON.parse 是帧率杀手。
-    const data = await api(`/api/chats/${key.replace(':', '_')}/messages?limit=3000`);
+    const data = await api(`/api/chats/${key.replace(':', '_')}/messages?limit=3000&timeline=1`);
     // 期间用户可能切走了会话，或已有更新的请求发出 —— 别覆盖当前视图
     if (state.currentChatKey !== key || reqId !== state.chatMsgReqId) return;
-    state.chatMessages = data.messages || [];
+    state.chatMessages = [...(data.messages || []), ...(data.events || [])];
 
     if (keepView && (state.chatMsgLimit || 0) > 0 && $('#chat-msg-body')) {
       // 只更新表格内容：分页不变、滚动位置不变
@@ -111,6 +111,7 @@ function renderChatMessages() {
       <div class="sub"><span data-field="chat-msg-count"></span></div>
     </div>
     <div class="chat-toolbar">
+      <button class="btn btn-small" id="chat-events-btn">${state.hideAgentEvents ? '显示操作' : '隐藏操作'}</button>
       <button class="btn btn-small" id="chat-del-mode-btn" title="选择部分消息删除">选择删除</button>
       <button class="btn btn-small btn-danger" id="chat-clear-btn" title="清空这个会话的全部消息存档">清空存档</button>
       <input type="text" id="test-send-text" class="inp" placeholder="手动发一条测试消息" style="flex:1;min-width:120px" />
@@ -129,6 +130,15 @@ function renderChatMessages() {
   // 工具栏事件：只在这里绑一次
   // （「全部标为已读 / 仅屏蔽」已移除：不触发的消息现在自动立即标已读）
   // 清空存档：删除这个会话的全部消息（不可恢复）
+  $('#chat-events-btn')?.addEventListener('click', e => {
+    state.hideAgentEvents = !state.hideAgentEvents;
+    e.currentTarget.textContent = state.hideAgentEvents ? '显示操作' : '隐藏操作';
+    updateChatMessagesBody(true);
+  });
+  $('#chat-msg-body')?.addEventListener('click', e => {
+    const id = e.target.closest?.('[data-event-session]')?.dataset.eventSession;
+    if (id) { switchTab('sessions'); selectSession(id); }
+  });
   $('#chat-clear-btn').addEventListener('click', async () => {
     const meta = state.chats.find((c) => c.key === key) || {};
     if (!(await uiConfirm(`确定清空「${name}」的全部消息存档？\n\n共 ${meta.total ?? '?'} 条消息，删除后不可恢复。\n（机器人之后来新消息会重新记录）`))) return;
@@ -276,16 +286,22 @@ function renderChatMessages() {
 let chatMsgSortCache = { src: null, newestFirst: [] };
 function chatMessagesNewestFirst() {
   const src = state.chatMessages || [];
-  if (chatMsgSortCache.src !== src) {
-    const sorted = src.slice().sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+  if (chatMsgSortCache.src !== src || chatMsgSortCache.hidden !== state.hideAgentEvents) {
+    const sorted = (state.hideAgentEvents ? src.filter(m => !m.agentEvent) : src.slice()).sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
     sorted.reverse();
-    chatMsgSortCache = { src, newestFirst: sorted };
+    chatMsgSortCache = { src, newestFirst: sorted, hidden: state.hideAgentEvents };
   }
   return chatMsgSortCache.newestFirst;
 }
 
 /** 单行消息 HTML（全量渲染与滚动追加共用同一个模板，保证两处长得一样）。 */
 function chatMsgRowHtml(m) {
+  if (m.agentEvent) {
+    return `<tr class="agent-history">${state.chatDeleteMode ? '<td></td>' : ''}
+      <td class="t">${fmtTime(m.ts)}</td>
+      <td class="w self"><button type="button" class="btn btn-small" data-event-session="${esc(m.sessionId)}" title="打开对应会话">Agent · ${esc(m.sessionId.slice(-4))}</button></td>
+      <td class="text">${esc(m.text)}</td></tr>`;
+  }
   const d = state.chatDeleteMode
     ? `<td class="q-check"><input type="checkbox" class="chat-del-check" data-mid="${m.id}" ${state.chatDeleteSelected.has(m.id) ? 'checked' : ''} /></td>`
     : '';
@@ -312,6 +328,11 @@ function updateChatMessagesMeta(newestFirst) {
   const cnt = $('#chat-detail')?.querySelector('[data-field="chat-msg-count"]');
   if (cnt) {
     const meta = state.chats.find((c) => c.key === state.currentChatKey) || {};
+    const events = newestFirst.filter(m => m.agentEvent).length;
+    if (events) {
+      cnt.textContent = `${meta.total ?? total - events} 条消息 · 最近 ${events} 条操作 · 已显示 ${shownCount} 条记录`;
+      return;
+    }
     const t = meta.total || total || 0;
     cnt.textContent = t
       ? `共 ${t} 条 · 已显示 ${shownCount} 条 · 存储于 data/messages/`
