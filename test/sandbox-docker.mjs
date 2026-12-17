@@ -70,7 +70,7 @@ try {
 test "$(id -u)" = 65534
 test ! -e /var/run/docker.sock
 test -z "$QQ_AGENT_MCP_SANDBOX"
-test "$(ls /sys/class/net)" = lo
+${(process.env.SANDBOX_NETWORK || 'none') === 'none' ? 'test "$(ls /sys/class/net)" = lo' : 'test -e /sys/class/net/eth0'}
 test ! -w /etc
 python3 -c "print(6*7)" > sample
 cat sample`});
@@ -78,6 +78,12 @@ cat sample`});
   assert.equal(result.output.trim(),'42');
   assert.equal((await first('exec',{script:'cat sample'})).output.trim(),'42');
   assert.equal((await second('exec',{script:'test ! -e sample && echo ok > other'})).exitCode,0);
+  const cfg = JSON.parse(docker('inspect',volumes[0],'--format','{{json .HostConfig}}'));
+  assert.equal(cfg.NetworkMode,process.env.SANDBOX_NETWORK || 'none');
+  assert.equal(cfg.Memory,Number(process.env.SANDBOX_MEMORY_MB || 256)*1048576);
+  assert.equal(cfg.MemorySwap,cfg.Memory);
+  assert.equal(cfg.NanoCpus,Number(process.env.SANDBOX_CPUS || 0.5)*1e9);
+  assert.equal(cfg.PidsLimit,Number(process.env.SANDBOX_PIDS || 64));
   const mount = JSON.parse(docker('inspect',volumes[0],'--format','{{json .Mounts}}')).find(m => m.Destination === '/work');
   assert.equal(mount.Type,'volume');
   assert.equal(mount.Name,volumes[0]);

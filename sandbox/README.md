@@ -208,12 +208,37 @@ QQ 群聊或私聊 → LLBot → QQ Agent → 模型选择工具
 | CPU 与内存 | 每个工作容器 0.5 核、256 MiB 内存，内存加交换总限额同为 256 MiB |
 | 进程与文件 | PID 上限 64，单进程打开文件上限 256，共享内存 8 MiB |
 | 文件系统 | 根文件系统只读，/tmp 为 16 MiB tmpfs，/work 为读写命名卷。项目没有给卷设置硬容量或总数上限 |
-| 网络 | 工作容器使用 none 网络，不能在线安装依赖、访问互联网或其他服务。云端 Agent 到远端服务仍需网络连通 |
+| 网络 | 工作容器默认断网，可按下文配置专用网桥。云端 Agent 到远端服务仍需网络连通 |
 | 权限 | 工作脚本以 UID/GID 65534 运行，移除所有 capabilities，禁止提权。初始化卷时单独启动短时容器，仅增加 CHOWN 权限修改卷根属主 |
 
 同群成员共享同一个工作区，其他人可以通过 Agent 影响已有文件。不同群、私聊与群聊分别隔离。不要直接运行其他成员留下的未知脚本。Docker 共享宿主内核，建议使用独立主机或虚拟机。使用 Rootless Docker 时，按 [Docker 资源限制说明](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources) 核对 cgroup v2、systemd 和控制器委派；上表是启动参数，实际生效情况依赖主机。
 
 ### 调整执行时间和回收策略
+
+**联网和资源限制**
+
+修改远端 systemd 服务的 `EnvironmentFile` 指向的 .env。已有部署只需替换 server.py，保留令牌、镜像和证书，不要重新运行 setup.sh。以下为默认值，容量单位为 MiB。
+
+```dotenv
+SANDBOX_NETWORK=none
+SANDBOX_MAX_CONTAINERS=4
+SANDBOX_CPUS=0.5
+SANDBOX_MEMORY_MB=256
+SANDBOX_PIDS=64
+SANDBOX_TMP_MB=16
+SANDBOX_SHM_MB=8
+SANDBOX_NOFILE=256
+```
+
+需要联网时，在运行服务的同一个 Docker 引擎创建专用网桥，关闭容器间直接通信：
+
+```sh
+docker network create --driver bridge --opt com.docker.network.bridge.enable_icc=false qq-sandbox-net
+```
+
+将 `SANDBOX_NETWORK` 改为 `qq-sandbox-net`，等任务结束再重启服务。系统级服务用 `systemctl restart qq-sandbox`，用户级用 `systemctl --user restart qq-sandbox`。改回 none 并重启即可断网。服务启动时校验网桥，卷初始化容器始终离线。网络对全部获准聊天生效。网桥不限制互联网目的地，仍可能访问内网、宿主机和云元数据，也可能外传工作区文件。启用前在宿主机或上游配置出站访问控制，按需放行。不要接入业务网桥。内存和交换总额度同步调整。容器数包含空闲容器。命名卷容量须在存储层另行管理。
+
+**时间设置**
 
 远端 `~/qq-sandbox/.env` 的四项由 `setup.sh` 写入，单位均为秒。修改后重启 `qq-sandbox`。默认时间不得超过最大时间，所有值必须是正整数。工具目录会向模型公布实际默认值和上限。
 

@@ -13,28 +13,43 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 IMAGE = os.environ.get("SANDBOX_IMAGE", "python:3.13-slim-bookworm")
-LIMIT = 4
+NETWORK = os.environ.get("SANDBOX_NETWORK", "none")
+if NETWORK != "none" and (NETWORK in ("host", "bridge", "default") or
+                          not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", NETWORK)):
+    raise SystemExit("SANDBOX_NETWORK must be none or a dedicated Docker bridge name")
 
 
-def duration(name, default):
+def positive(name, default):
     value = os.environ.get(name, str(default))
     if not re.fullmatch(r"[1-9][0-9]{0,8}", value):
-        raise SystemExit(f"{name} must be a positive integer in seconds")
+        raise SystemExit(f"{name} must be a positive integer")
     return int(value)
 
 
-DEFAULT_SECONDS = duration("SANDBOX_DEFAULT_SECONDS", 60)
-MAX_SECONDS = duration("SANDBOX_MAX_SECONDS", 600)
-IDLE = duration("SANDBOX_IDLE_SECONDS", 3600)
-LIFETIME = duration("SANDBOX_LIFETIME_SECONDS", 86400)
+LIMIT = positive("SANDBOX_MAX_CONTAINERS", 4)
+CPUS = os.environ.get("SANDBOX_CPUS", "0.5")
+if not re.fullmatch(r"(0|[1-9][0-9]{0,4})([.][0-9]{1,3})?", CPUS) or float(CPUS) < 0.01:
+    raise SystemExit("SANDBOX_CPUS must be a decimal >= 0.01")
+MEMORY = positive("SANDBOX_MEMORY_MB", 256)
+PIDS = positive("SANDBOX_PIDS", 64)
+TMP = positive("SANDBOX_TMP_MB", 16)
+SHM = positive("SANDBOX_SHM_MB", 8)
+NOFILE = positive("SANDBOX_NOFILE", 256)
+
+
+DEFAULT_SECONDS = positive("SANDBOX_DEFAULT_SECONDS", 60)
+MAX_SECONDS = positive("SANDBOX_MAX_SECONDS", 600)
+IDLE = positive("SANDBOX_IDLE_SECONDS", 3600)
+LIFETIME = positive("SANDBOX_LIFETIME_SECONDS", 86400)
 if DEFAULT_SECONDS > MAX_SECONDS:
     raise SystemExit("SANDBOX_DEFAULT_SECONDS cannot exceed SANDBOX_MAX_SECONDS")
 
 OUTPUT = 12000
 COMMAND = 32768
 SESSION = secrets.token_hex(8)
+network_mode = "离线" if NETWORK == "none" else "联网"
 TOOLS = [
-    {"name": "exec", "description": "在当前聊天专用的离线 Linux 沙盒执行 Bash，可用 python3。每次从 /work 启动，/work 文件长期保留，/tmp 和进程随容器回收。超时或输出超限只停止容器。返回退出码和合并输出。",
+    {"name": "exec", "description": f"在当前聊天专用的{network_mode} Linux 沙盒执行 Bash，可用 python3。每次从 /work 启动，/work 文件长期保留，/tmp 和进程随容器回收。超时或输出超限只停止容器。返回退出码和合并输出。",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["script"],
                      "properties": {"script": {"type": "string", "minLength": 1, "maxLength": COMMAND},
                                     "seconds": {"type": "integer", "minimum": 1, "maximum": MAX_SECONDS, "default": DEFAULT_SECONDS}}}},
@@ -149,13 +164,13 @@ class Workspaces:
         # The fixed name reserves the volume before initialization. Never start a second
         # writer if an old server crashed and its container is still running.
         cid = docker("create", "--name", volume, "--rm", "--pull=never", "--init",
-                     "--label", "qq-agent.sandbox=" + SESSION, "--network=none",
+                     "--label", "qq-agent.sandbox=" + SESSION, f"--network={NETWORK}",
                      "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                     "--user=65534:65534", "--pids-limit=64", "--cpus=0.5",
-                     "--memory=256m", "--memory-swap=256m", "--ulimit", "nofile=256:256",
-                     "--log-driver=none", "--shm-size=8m", "--env", "HOME=/work",
+                     "--user=65534:65534", f"--pids-limit={PIDS}", f"--cpus={CPUS}",
+                     f"--memory={MEMORY}m", f"--memory-swap={MEMORY}m", "--ulimit", f"nofile={NOFILE}:{NOFILE}",
+                     "--log-driver=none", f"--shm-size={SHM}m", "--env", "HOME=/work",
                      "--mount", mount,
-                     "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
+                     "--tmpfs", f"/tmp:rw,nosuid,nodev,size={TMP}m,mode=1777",
                      # Crash fallback only. The server enforces LIFETIME between calls.
                      "--workdir=/work", "--entrypoint=/bin/sleep", IMAGE,
                      str(LIFETIME + MAX_SECONDS + 15))
@@ -312,6 +327,12 @@ def serve():
     if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9./:@_-]+", IMAGE):
         raise SystemExit("Invalid SANDBOX_IMAGE")
     docker("image", "inspect", "--format", "{{.Id}}", IMAGE)
+    if NETWORK != "none":
+        info = json.loads(docker("network", "inspect", NETWORK))[0]
+        if (info.get("Name") != NETWORK or info.get("Driver") != "bridge" or
+                info.get("Internal") or
+                (info.get("Options") or {}).get("com.docker.network.bridge.enable_icc") != "false"):
+            raise SystemExit("Use a dedicated non-internal bridge with enable_icc=false")
     pool = Workspaces()
     host = ipaddress.IPv4Address(os.environ.get("SANDBOX_BIND", "127.0.0.1"))
     tls = None

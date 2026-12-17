@@ -19,6 +19,9 @@ token=$(openssl rand -hex 32)
   printf 'QQ_AGENT_MCP_SANDBOX=%s\n' "$token"
   printf 'SANDBOX_BIND=%s\n' "$1"
   printf 'SANDBOX_CERT=sandbox.pem\nSANDBOX_KEY=sandbox.key\n'
+  printf 'SANDBOX_NETWORK=none\nSANDBOX_MAX_CONTAINERS=4\n'
+  printf 'SANDBOX_CPUS=0.5\nSANDBOX_MEMORY_MB=256\nSANDBOX_PIDS=64\n'
+  printf 'SANDBOX_TMP_MB=16\nSANDBOX_SHM_MB=8\nSANDBOX_NOFILE=256\n'
   printf 'SANDBOX_DEFAULT_SECONDS=60\nSANDBOX_MAX_SECONDS=600\n'
   printf 'SANDBOX_IDLE_SECONDS=3600\nSANDBOX_LIFETIME_SECONDS=86400\n'
 } > .env
