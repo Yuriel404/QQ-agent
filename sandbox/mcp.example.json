@@ -1,0 +1,14 @@
+{
+  "servers": [
+    {
+      "id": "sandbox",
+      "kind": "sandbox",
+      "url": "https://10.0.0.20:8765/mcp",
+      "tokenEnv": "QQ_AGENT_MCP_SANDBOX",
+      "caFile": "sandbox.pem",
+      "tools": ["exec", "reset"],
+      "chats": "allowed",
+      "timeoutMs": 30000
+    }
+  ]
+}

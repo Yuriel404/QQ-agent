@@ -1,3 +1,4 @@
+import { inspectMcp } from './kernel/mcp.js';
 // API 路由表：把 handleHttp 的巨型 if-else 链拆成声明式路由。
 //
 // 每个路由：{ method, pattern, handler }
@@ -81,6 +82,13 @@ export function createRoutes(deps) {
   };
 
   return [
+    {
+      method: 'POST', pattern: '/api/mcp/check',
+      handler: async ({ res, json }) => {
+        try { return json(res, 200, { servers: await inspectMcp() }); }
+        catch (error) { return json(res, 400, { error: error.message }); }
+      }
+    },
     // ── 状态 / 数据目录 / 重置 ─────────────────────────────────────────
     {
       method: 'GET', pattern: '/api/status',

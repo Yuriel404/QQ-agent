@@ -1361,6 +1361,10 @@ function renderToolsSection(c) {
   const fold = (typeof setCard === 'function') ? setCard : (o) => `<div class="setcard">${o.body}</div>`;
   return `
     <h3 id="settings-tools">工具与技能</h3>
+    ${fold({ id: 'card-mcp', title: 'MCP 外部工具', icon: '↗', sub: 'Streamable HTTP',
+      body: `<p class="hint">在服务端 config/mcp.json 指定服务、工具和会话白名单。检查只读取工具目录。</p>
+        <button type="button" class="btn btn-small" id="mcp-check">检查连接</button>
+        <div class="hint" id="mcp-report" style="white-space:pre-wrap"></div>` })}
     <div class="hint" style="margin-bottom:12px">
       打开开关启用机器人可调用的工具。关闭后模型将无法使用该功能。
       ${toolsCfg.enabled === false ? '<span style="color:var(--red)">⚠️ 全局开关已关闭，所有工具均不可用</span>' : ''}

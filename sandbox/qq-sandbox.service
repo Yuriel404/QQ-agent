@@ -1,0 +1,17 @@
+[Unit]
+Description=QQ Agent remote sandbox MCP
+After=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/qq-sandbox
+EnvironmentFile=%h/qq-sandbox/.env
+ExecStart=/usr/bin/python3 -B %h/qq-sandbox/server.py
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

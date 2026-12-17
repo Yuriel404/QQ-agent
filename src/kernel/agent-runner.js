@@ -1,3 +1,4 @@
+import { mcpTools } from './mcp.js';
 import { getConfig } from '../config.js';
 import { vendorOfConfig } from '../model-prices.js';
 import { buildSystemPrompt, buildUserPrompt } from '../prompt.js';
@@ -110,7 +111,10 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     skillManager.recordError('before-context', error);
   }
 
-  const systemPrompt = buildSystemPrompt({ skillContext });
+  const external = toolsCfg.enabled === false ? [] : await mcpTools(chatKey, abortSignal);
+  const sandboxTools = external.filter(def => def.sandbox &&
+    !runtime.toolDefs.some(t => t.id === def.id || t.name === def.id)).map(def => def.id);
+  const systemPrompt = buildSystemPrompt({ skillContext, sandboxTools });
   let userPrompt = buildUserPrompt({
     chatKey, kind, chatId, chatName,
     triggerEntries,
@@ -202,6 +206,9 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     .filter(([, st]) => !st.enabled)
     .map(([id, st]) => ({ id, code: st.code, reason: st.reason }));
   session.excludedTools = excluded;
+  for (const def of external) {
+    if (!toolDefs.some(t => t.id === def.id || t.name === def.id)) toolDefs.push(def);
+  }
   const openAiTools = toOpenAiTools(toolDefs);
 
   const ctx = {

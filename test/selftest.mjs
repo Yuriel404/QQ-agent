@@ -216,6 +216,7 @@ function pass(name, extra = '') {
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-agent-test-'));
   process.env.QQ_AGENT_DATA_DIR = dataDir;
+  process.env.QQ_AGENT_MCP_FILE = path.join(dataDir, 'mcp.json');
 
   const onebotHttp = createMockOneBotHttp();
   PORTS.onebotHttp = await listen(onebotHttp.server);

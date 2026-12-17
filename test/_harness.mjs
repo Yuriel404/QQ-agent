@@ -62,6 +62,7 @@ export function listen(server) {
 export function makeDataDir(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   process.env.QQ_AGENT_DATA_DIR = dir;
+  process.env.QQ_AGENT_MCP_FILE = path.join(dir, 'mcp.json');
   return dir;
 }
 
@@ -273,6 +274,7 @@ export function createMockLLM() {
       let scripted = state.script[step];
       if (!scripted) scripted = { content: '（默认：无动作）' };
       if (scripted.delayMs) await sleep(scripted.delayMs);
+      if (scripted.streamReply) return scripted.streamReply(res);
       const message = { role: 'assistant', content: scripted.content ?? null };
       if (scripted.toolCalls) {
         message.tool_calls = scripted.toolCalls.map((tc, i) => ({

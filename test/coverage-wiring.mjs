@@ -373,6 +373,18 @@ await c.check('搜索池从界面添加多凭据、设置额度、调整服务�
   find('#pool-content').closest('.model-modal-overlay').querySelector('.model-modal-close').click();
 });
 
+await c.check('MCP 检查连接按钮和流式开关可用且能保存', async () => {
+  const find = selector => window.document.querySelector(selector);
+  find('[data-section="tools"]').click();
+  (await waitFor(() => find('#mcp-check'))).click();
+  await waitFor(() => find('#mcp-report')?.textContent.includes('未配置 MCP'));
+  find('[data-section="chat"]').click();
+  (await waitFor(() => find('#sc-stream'))).click();
+  await waitFor(() => ctx.app.getConfig().api.stream === true);
+  find('#sc-stream').click();
+  await waitFor(() => ctx.app.getConfig().api.stream === false);
+});
+
 // ── 1) 逐个页签（点真实按钮）────────────────────────────────────────────
 // 注意：8 个 view 都是 index.html 里的静态节点，切页签不会新建元素
 //（它们在首屏那轮就已全部扫到）。所以这里统计"访问过的页签数"，而不是新增元素数。

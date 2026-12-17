@@ -50,6 +50,12 @@ const hit = async (method, p, opts) => {
 // ── 1. 状态 / 用量 / 价格 ────────────────────────────────────────────────
 c.section('1. 状态 / 用量 / 价格');
 {
+  await c.check('MCP 检查仅返回服务和工具摘要', async () => {
+    const r = await hit('POST', '/api/mcp/check');
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.data.servers));
+  });
+
   await c.check('GET /api/status：返回 onebot/orchestrator/usage 等关键块', async () => {
     const r = await hit('GET', '/api/status');
     assert.equal(r.status, 200);
