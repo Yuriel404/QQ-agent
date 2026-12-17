@@ -1,7 +1,7 @@
 // Opt-in integration test. Requires Python >= 3.10 and a pre-pulled Docker image.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes, createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,11 @@ process.env.QQ_AGENT_MCP_SANDBOX = token;
 const python = process.platform === 'win32' ? 'python' : 'python3';
 const tls = Boolean(process.env.SANDBOX_CERT);
 if (tls) fs.copyFileSync(process.env.SANDBOX_CERT, path.join(tmp, 'sandbox.pem'));
+const volumes = ['group:51','private:51'].map(chat => {
+  const key = createHmac('sha256',token).update('box\n' + chat).digest('hex');
+  return 'qq-sandbox-' + createHash('sha256').update(key).digest('hex');
+});
+const docker = (...args) => execFileSync('docker',args,{encoding:'utf8'}).trim();
 const proc = spawn(python, ['-B','sandbox/server.py'], {
   env: { ...process.env, SANDBOX_PORT:'0', PYTHONUTF8:'1' }, stdio:['ignore','pipe','inherit']
 });
@@ -50,6 +55,9 @@ try {
   const a = 'group:51', b = 'private:51';
   const defs = await mcpTools(a);
   assert.ok(defs.every(t=>t.sandbox));
+  const duration = defs.find(t=>t.id==='mcp_box_exec').parameters.properties.seconds;
+  assert.equal(duration.default,Number(process.env.SANDBOX_DEFAULT_SECONDS || 60));
+  assert.equal(duration.maximum,Number(process.env.SANDBOX_MAX_SECONDS || 600));
   assert.match(buildSystemPrompt({sandboxTools:defs.map(t=>t.id)}), /自主决定使用远程隔离沙盒/);
   assert.doesNotMatch(buildSystemPrompt(), /远程隔离沙盒/);
   work = [a,b].map(chatKey=>async(name,args={})=>{
@@ -70,8 +78,14 @@ cat sample`});
   assert.equal(result.output.trim(),'42');
   assert.equal((await first('exec',{script:'cat sample'})).output.trim(),'42');
   assert.equal((await second('exec',{script:'test ! -e sample && echo ok > other'})).exitCode,0);
-  assert.equal((await first('reset')).workspaceReset,true);
-  assert.equal((await first('exec',{script:'test ! -e sample'})).exitCode,0);
+  const mount = JSON.parse(docker('inspect',volumes[0],'--format','{{json .Mounts}}')).find(m => m.Destination === '/work');
+  assert.equal(mount.Type,'volume');
+  assert.equal(mount.Name,volumes[0]);
+  assert.equal((await first('exec',{script:'touch /tmp/temporary'})).exitCode,0);
+  const reset = await first('reset');
+  assert.equal(reset.containerReset,true);
+  assert.equal(reset.workspaceReset,false);
+  assert.equal((await first('exec',{script:'test ! -e /tmp/temporary && cat sample'})).output.trim(),'42');
   assert.equal((await second('exec',{script:'cat other'})).output.trim(),'ok');
   const parallel = await Promise.all([
     first('exec',{script:'sleep 1; echo A'}),
@@ -80,11 +94,29 @@ cat sample`});
   assert.deepEqual(parallel.map(r => r.output.trim()), ['A','B']);
   assert.equal((await first('exec',{script:'sleep 5',seconds:1})).error,'timeout');
   assert.equal((await second('exec',{script:'yes output'})).error,'output_limit');
-  console.log('Docker sandbox: authorization, isolation, files, reset, timeout and output limit passed');
+  assert.equal((await first('exec',{script:'cat sample'})).output.trim(),'42');
+  assert.equal((await second('exec',{script:'cat other'})).output.trim(),'ok');
+  // Simulate an expired container, independent of the server's in-memory map.
+  docker('rm','-f',volumes[0]);
+  assert.equal((await first('exec',{script:'cat sample'})).output.trim(),'42');
+  if (process.env.TEST_SANDBOX_LONG === '1') {
+    const long = await first('exec',{script:'sleep 32; cat sample'});
+    assert.equal(long.output.trim(),'42');
+    assert.equal(long.containerReset,true);
+    const resumed = await first('exec',{script:'cat sample'});
+    assert.equal(resumed.newContainer,true);
+    assert.equal(resumed.output.trim(),'42');
+    console.log('32s script completed across lifetime boundary, work volume restored');
+  }
+  console.log('Docker sandbox: isolation and named-volume persistence across reset, timeout, overflow and container removal passed');
 } finally {
   for (const fn of work) await fn('reset').catch(()=>{});
   proc.kill();
   await exit;
   lines.close();
+  // Only remove volumes derived from this test's random token.
+  for (const volume of volumes) {
+    if (docker('volume','ls','-q','--filter','name=^'+volume+'$') === volume) docker('volume','rm',volume);
+  }
   fs.rmSync(tmp,{recursive:true,force:true});
 }

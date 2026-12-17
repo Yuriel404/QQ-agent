@@ -5,7 +5,7 @@
 从 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 彻底改造而来的独立 QQ agent 应用。
 ## 能实现什么
 
-- [远程 Linux Docker 沙盒](sandbox/README.md) · 按聊天分配离线容器，Agent 自主执行 Python、Bash 和清理临时工作区。
+- [远程 Linux Docker 沙盒](sandbox/README.md) · 按聊天分配离线容器和持久化命名卷，支持 Python、Bash 和保留文件的容器重置。
 
 - [流式生成预览、MCP 接入、提示词缓存与发送诊断](doc/stream-mcp.md) · 支持在控制台检查 MCP 工具目录，按群聊和私聊分别授权。
 - **QQ 消息处理**：支持按 @、关键词或配置的概率响应，可发送文字、表情包、拍一拍、引用和 @ 消息

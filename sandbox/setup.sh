@@ -19,6 +19,8 @@ token=$(openssl rand -hex 32)
   printf 'QQ_AGENT_MCP_SANDBOX=%s\n' "$token"
   printf 'SANDBOX_BIND=%s\n' "$1"
   printf 'SANDBOX_CERT=sandbox.pem\nSANDBOX_KEY=sandbox.key\n'
+  printf 'SANDBOX_DEFAULT_SECONDS=60\nSANDBOX_MAX_SECONDS=600\n'
+  printf 'SANDBOX_IDLE_SECONDS=3600\nSANDBOX_LIFETIME_SECONDS=86400\n'
 } > .env
 chmod 600 .env sandbox.key
 echo 'Ready. Transfer only sandbox.pem and the QQ_AGENT_MCP_SANDBOX line via a secure channel.'

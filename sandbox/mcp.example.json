@@ -7,8 +7,7 @@
       "tokenEnv": "QQ_AGENT_MCP_SANDBOX",
       "caFile": "sandbox.pem",
       "tools": ["exec", "reset"],
-      "chats": "allowed",
-      "timeoutMs": 30000
+      "chats": "allowed"
     }
   ]
 }

@@ -64,6 +64,25 @@ test('网关拒绝用量扩展时保留 SSE，明确拒绝流式才回退到 JSO
   assert.deepEqual(calls.map(c => c.stream), [true,true,true,true,false]);
 });
 
+test('沙盒超时支持环境变量和服务覆盖，普通 MCP 上限不变', () => {
+  const previous = process.env.QQ_AGENT_SANDBOX_TIMEOUT_MS;
+  const box = { id:'box', kind:'sandbox', url:'https://example.com/mcp',
+    tokenEnv:'QQ_AGENT_MCP_SANDBOX', tools:['exec'], chats:'allowed' };
+  const parse = (opts = {}) => serversFrom({servers:[{...box,...opts}]})[0].timeout;
+  try {
+    delete process.env.QQ_AGENT_SANDBOX_TIMEOUT_MS;
+    assert.equal(parse(),630000);
+    process.env.QQ_AGENT_SANDBOX_TIMEOUT_MS = '720000';
+    assert.equal(parse(),720000);
+    assert.equal(parse({timeoutMs:45000}),45000);
+    assert.equal(parse({kind:undefined,chats:['group:12'],timeoutMs:720000}),30000);
+    for (const timeoutMs of [0, 999, 2147483648, 'invalid']) assert.throws(() => parse({timeoutMs}));
+  } finally {
+    if (previous === undefined) delete process.env.QQ_AGENT_SANDBOX_TIMEOUT_MS;
+    else process.env.QQ_AGENT_SANDBOX_TIMEOUT_MS = previous;
+  }
+});
+
 test('MCP 会话隔离、目录过滤、SSE 响应、关闭会话和撤权', async t => {
   let closed = 0, calls = 0;
   const url = await fixture(t, (req,res,body) => {

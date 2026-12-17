@@ -1,4 +1,4 @@
-import { Agent } from 'undici';
+import { Agent, fetch as sandboxFetch } from 'undici';
 import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,8 +34,15 @@ export function serversFrom(raw) {
         (!allAllowed && (!Array.isArray(s.chats) || !s.chats.length || !s.chats.every(c => typeof c === 'string' && /^(group|private):[1-9]\d{0,14}$/.test(c)))) ||
         (s.tokenEnv != null && (typeof s.tokenEnv !== 'string' || !/^QQ_AGENT_MCP_[A-Z0-9_]+$/.test(s.tokenEnv) || s.tokenEnv === 'QQ_AGENT_MCP_FILE'))) throw Error('服务配置无效');
     ids.add(s.id);
+    // Only sandbox tool calls wait for long-running scripts. Discovery stays short.
+    const timeout = sandbox
+      ? Number(s.timeoutMs ?? (process.env.QQ_AGENT_SANDBOX_TIMEOUT_MS || 630000))
+      : Math.min(30000, Math.max(1000, Number(s.timeoutMs) || 10000));
+    if (sandbox && (!Number.isInteger(timeout) || timeout < 1000 || timeout > 2147483647)) {
+      throw Error('沙盒 MCP 超时必须为 1000 到 2147483647 毫秒的整数');
+    }
     return { id: s.id, sandbox, caFile: s.caFile, url: url.href, tools: [...new Set(s.tools)], chats: s.chats,
-      tokenEnv: s.tokenEnv, timeout: Math.min(30000, Math.max(1000, Number(s.timeoutMs) || (sandbox ? 30000 : 10000))) };
+      tokenEnv: s.tokenEnv, timeout };
   });
 }
 
@@ -72,14 +79,16 @@ async function withSession(server, signal, run, chatKey) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   let dispatcher;
-  const timer = setTimeout(cancel, server.sandbox && !chatKey ? Math.min(server.timeout, 4000) : server.timeout);
+  const timeout = server.sandbox && !chatKey ? Math.min(server.timeout, 4000) : server.timeout;
+  const timer = setTimeout(cancel, timeout);
+  const send = server.sandbox ? sandboxFetch : fetch;
   signal?.addEventListener('abort', cancel, { once: true });
   let seq = 0, problem = 'MCP 响应无效';
   const headers = { accept: 'application/json, text/event-stream', 'content-type': 'application/json' };
   async function request(method, params, notification = false) {
     const id = notification ? undefined : ++seq;
     problem = 'MCP 连接失败 · ' + method;
-    const res = await fetch(server.url, { method: 'POST', redirect: 'error', dispatcher, headers,
+    const res = await send(server.url, { method: 'POST', redirect: 'error', dispatcher, headers,
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }), signal: controller.signal });
     if (!res.ok || notification) {
       await res.body?.cancel();
@@ -99,10 +108,12 @@ async function withSession(server, signal, run, chatKey) {
   }
   try {
     signal?.throwIfAborted();
-    if (server.caFile) {
+    if (server.sandbox) {
       problem = '无法载入沙盒 TLS 证书';
-      const ca = fs.readFileSync(path.join(path.dirname(file), server.caFile));
-      dispatcher = new Agent({ connect: { ca, rejectUnauthorized: true } });
+      const ca = server.caFile ? fs.readFileSync(path.join(path.dirname(file), server.caFile)) : undefined;
+      // The default Undici headers timeout would interrupt scripts after five minutes.
+      dispatcher = new Agent({ connect: { ca, rejectUnauthorized: true },
+        headersTimeout: timeout, bodyTimeout: timeout });
     }
     if (server.tokenEnv) {
       problem = 'MCP 令牌环境变量未设置';
@@ -132,7 +143,7 @@ async function withSession(server, signal, run, chatKey) {
     signal?.removeEventListener('abort', cancel);
     if (headers['Mcp-Session-Id']) {
       try {
-        const res = await fetch(server.url, { method: 'DELETE', redirect: 'error', dispatcher, headers, signal: AbortSignal.timeout(1500) });
+        const res = await send(server.url, { method: 'DELETE', redirect: 'error', dispatcher, headers, signal: AbortSignal.timeout(1500) });
         await res.body?.cancel();
       } catch { /* 服务可以不支持客户端终止会话 */ }
     }
@@ -165,7 +176,7 @@ export async function invoke(server, name, args, signal, chatKey) {
     const result = await request('tools/call', { name, arguments: args });
     if (result.isError && server.sandbox) {
       const code = result.content?.[0]?.text;
-      const hints = { busy:'沙盒正忙，请稍后再试', full:'沙盒已达工作区上限，请稍后再试',
+      const hints = { busy:'沙盒正忙，请稍后再试', full:'沙盒已达同时运行的容器上限，请稍后再试',
         invalid:'沙盒参数无效', unavailable:'沙盒容器不可用，请检查远端日志' };
       return { isError: true, content: Object.hasOwn(hints, code) ? hints[code] : '沙盒执行失败' };
     }

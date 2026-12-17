@@ -8,6 +8,7 @@ services:
     environment:
       QQ_AGENT_CONSOLE_TOKEN: "${QQ_AGENT_CONSOLE_TOKEN:?请在 .env 设置至少 32 个字符的控制台令牌}"
       QQ_AGENT_MCP_SANDBOX:
+      QQ_AGENT_SANDBOX_TIMEOUT_MS: "${QQ_AGENT_SANDBOX_TIMEOUT_MS:-630000}"
       QQ_AGENT_ALLOWED_ORIGINS:
       TZ: "${TZ:-Asia/Shanghai}"
     ports:
