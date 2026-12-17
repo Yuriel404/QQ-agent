@@ -588,6 +588,9 @@ function mountActiveConfigEditor(root) {
         <div class="tp-row">发送
           <input class="inp mono tp-count" type="number" id="tp-historycount" min="1" max="500" value="${esc(stNow.historyCount ?? stNow.allCount ?? 80)}" />
           条已读历史。</div>
+        <h4 class="tp-h" style="margin-top:12px">持久会话 · 每个聊天的近期操作预算</h4>
+        <div class="tp-row"><input class="inp mono" type="number" id="tp-conversation" min="4096" max="256000" value="${esc(stNow.conversationChars ?? 48000)}" style="max-width:120px" />
+          字符，超过后将旧操作压缩为摘要。聊天原文仍保留在存档中。</div>
         <h4 class="tp-h" style="margin-top:12px">连续触发时的前缀缓存锚定</h4>
         <div class="checkbox-row"><input type="checkbox" id="tp-anchor" ${stNow.promptAnchor?.enabled !== false ? 'checked' : ''} />
           <label for="tp-anchor">复用上一轮的记忆+已读前缀，只追加新内容（推荐开启，缓存命中大幅省 token）</label></div>
@@ -609,6 +612,7 @@ function mountActiveConfigEditor(root) {
       try {
         await saveAll({
           tierParams: {
+            conversationChars: clampInt(sub.querySelector('#tp-conversation')?.value, 4096, 256000, 48000),
             historyCount: clampInt(sub.querySelector('#tp-historycount')?.value, 1, 500, 80),
             promptAnchor: {
               enabled: sub.querySelector('#tp-anchor')?.checked === true,

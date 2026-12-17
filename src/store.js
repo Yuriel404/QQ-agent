@@ -1,5 +1,5 @@
 // 每个会话（group:xxx / private:xxx）采用分页 JSON 存档。
-// 这是新架构的核心数据结构：模型不携带对话历史，每次运行都从这里拼接"已读信息"。
+// 聊天消息唯一来源。持久会话用本地 ID 引用原文，撤回和屏蔽立即影响下次读取。
 //
 // 条目格式：
 // {
@@ -14,6 +14,7 @@
 //   reply:     可选 { sender, text }：该消息引用/回复的对象摘要
 //   media:     可选 [{ kind, url, file, faceId, summary }] 原始媒体定位信息
 // }
+import { clearConversation } from './kernel/chat-session.js';
 import { ChatArchive, listArchivedChats } from './chat-archive.js';
 import { isVisibleArchiveMessage } from './chat-access.js';
 
@@ -224,6 +225,15 @@ export class ChatStore {
   }
 
   // Resolve trigger visibility against today's archive, including deletions and recalls.
+  visibleRun(chatKey, session, blocked) {
+    if (session.chatKey !== chatKey || session.status === 'waiting') return false;
+    const archive = new ChatArchive(chatKey);
+    if (session.startedAt < (archive.meta.timelineSince || 0)) return false;
+    const trigger = Array.isArray(session.trigger) ? session.trigger : [];
+    return trigger.every(t => Number.isInteger(t.id) &&
+      isVisibleArchiveMessage(findEntry(archive, m => m.id === t.id, t.id)?.entry, blocked));
+  }
+
   timeline(chatKey, sessions, { blocked = new Set(), limit = 100, before = Infinity, exclude } = {}) {
     if (!sessions?.timeline) return [];
     const archive = new ChatArchive(chatKey);
@@ -396,6 +406,7 @@ export class ChatStore {
     archive.meta.timelineSince = Date.now() + 1;
     while (archive.pages.length) archive.replace(archive.pages.length - 1, []);
     archive.commit();
+    clearConversation(chatKey);
     return removed;
   }
 

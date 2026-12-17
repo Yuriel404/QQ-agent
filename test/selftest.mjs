@@ -390,11 +390,13 @@ refs:
   // drain：运行 A 结束后自动开新会话处理 9011
   await waitFor(() => llm.state.requests.length >= reqsBeforeA + 2, 6000, 'drain 运行开始');
   const drainReq = llm.state.requests.at(-1);
-  assert.strictEqual(drainReq.messages.length, 2, 'drain 运行同样是全新会话（零历史）');
-  assert.ok(drainReq.messages[1].content.includes('处理期间插进来的新消息'), 'drain 运行的【未读信息】是处理期间插入的消息');
-  assert.ok(!drainReq.messages[1].content.includes('在的"') || drainReq.messages[1].content.includes('我：在的'), '此前发言只以存档形式出现');
+  assert.ok(drainReq.messages.length > 2, 'drain 继承持久会话');
+  assert.ok(drainReq.messages.some(m => m.role === 'assistant' && m.content?.includes('我：在的')));
+  assert.ok(!JSON.stringify(drainReq.messages).includes('（看看再说）'), '未发送的草稿不回放');
+  assert.ok(drainReq.messages.at(-1).content.includes('处理期间插进来的新消息'), 'drain 运行的【未读信息】是处理期间插入的消息');
+  assert.ok(!drainReq.messages.at(-1).content.includes('在的"') || drainReq.messages.at(-1).content.includes('我：在的'), '此前发言只以存档形式出现');
   await waitSessionDone('处理期间插进来的新消息');
-  pass('drain 循环：运行中新消息 → 结束后自动新开会话处理，每次 messages.length=2');
+  pass('drain 循环：运行中新消息 → 结束后自动新开会话处理，复用历史');
 
   const meta = app.store.getChatMeta('group:456');
   assert.strictEqual(meta.unread, 0, '所有消息已标记已读');
@@ -435,7 +437,7 @@ refs:
   assert.strictEqual(send3.body.message[0].data.id, '9001');
   assert.strictEqual(send3.body.message[1].data.text, '收到');
   const replyRunReq = llm.state.requests.at(-2);
-  assert.ok(replyRunReq.messages[1].content.includes('[引用 被引用者：被引用的原话]'), '引用原文被解析进上下文');
+  assert.ok(replyRunReq.messages.at(-1).content.includes('[引用 被引用者：被引用的原话]'), '引用原文被解析进上下文');
   pass('引用解析与 reply 段发送正确');
 
   // ── 场景 5：群友印象跨运行持久（无状态但记忆保留，且按相关成员注入） ──
@@ -452,7 +454,7 @@ refs:
   const reqs5b = llm.state.requests.length;
   pushGroupMsg(111, '张三', '我又来了', 9005);
   await waitFor(() => llm.state.requests.length >= reqs5b + 1, 5000, '带记忆的后续运行开始');
-  const memPrompt = llm.state.requests.at(-1).messages[1].content;
+  const memPrompt = llm.state.requests.at(-1).messages.at(-1).content;
   assert.ok(memPrompt.includes('张三喜欢聊今晚吃什么'), '【记忆】跨运行出现在相关成员发言的新会话提示词里');
   await waitSessionDone('我又来了');
   pass('群友印象跨运行持久化 + 相关成员注入');
@@ -567,7 +569,7 @@ refs:
   });
   await waitFor(() => {
     const latest = llm.state.requests.at(-1);
-    return latest?.messages?.[1]?.content?.includes('拍一拍');
+    return latest?.messages?.findLast(m => m.role === 'user' && typeof m.content === 'string')?.content?.includes('拍一拍');
   }, 8000, '拍一拍触发运行');
   await waitSessionDone('拍一拍');
   pass('拍一拍事件触发处理');
@@ -868,7 +870,7 @@ refs:
   });
   llm.state.script.push({ content: '（安静）' });
   pushGroupMsg(119, '阿九', '看看无视觉模型', 9029);
-  await waitFor(() => llm.state.requests.some((r) => String(r.messages?.[1]?.content || '').includes('看看无视觉模型')), 8000, '无视觉模型运行开始');
+  await waitFor(() => llm.state.requests.some((r) => String(r.messages?.findLast(m => m.role === 'user' && typeof m.content === 'string')?.content || '').includes('看看无视觉模型')), 8000, '无视觉模型运行开始');
   const noVisionReq = llm.state.requests.at(-1);
   assert.ok(!noVisionReq.tools?.some((t) => t.function?.name === 'get_message_images'), 'no-vision 模型不带看图工具');
 
@@ -878,7 +880,7 @@ refs:
   });
   llm.state.script.push({ content: '（安静）' });
   pushGroupMsg(119, '阿九', '试一下独立图片模型', 9129);
-  await waitFor(() => llm.state.requests.some((r) => String(r.messages?.[1]?.content || '').includes('试一下独立图片模型')), 8000, '带图片专用模型的文字请求');
+  await waitFor(() => llm.state.requests.some((r) => String(r.messages?.findLast(m => m.role === 'user' && typeof m.content === 'string')?.content || '').includes('试一下独立图片模型')), 8000, '带图片专用模型的文字请求');
   const splitVisionReq = llm.state.requests.at(-1);
   assert.equal(splitVisionReq.model, 'vision-no-model');
   assert.ok(splitVisionReq.tools?.some((t) => t.function?.name === 'get_message_images'), '文字主模型可以调用专用图片模型的看图工具');
@@ -890,7 +892,7 @@ refs:
   });
   llm.state.script.push({ content: '（安静2）' });
   pushGroupMsg(120, '阿十', '看看有视觉模型', 9030);
-  await waitFor(() => llm.state.requests.some((r) => String(r.messages?.[1]?.content || '').includes('看看有视觉模型')), 8000, '视觉模型运行开始');
+  await waitFor(() => llm.state.requests.some((r) => String(r.messages?.findLast(m => m.role === 'user' && typeof m.content === 'string')?.content || '').includes('看看有视觉模型')), 8000, '视觉模型运行开始');
   const visionReq = llm.state.requests.at(-1);
   assert.ok(visionReq.tools?.some((t) => t.function?.name === 'get_message_images'), 'vision 模型带看图工具');
   pass('模型图片输入探测 + 按模型门控看图工具');

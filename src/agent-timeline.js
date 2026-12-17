@@ -8,6 +8,12 @@ function brief(value, max = 90) {
     .slice(0, max);
 }
 
+export function redactResult(text) {
+  return text
+    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, '[隐藏]')
+    .replace(/(?:bearer\s+|(?:password|token|api[_-]?key|secret)\\?["']?\s*[:=]\s*\\?["']?)[^\s"'\\,;]+|(?:sk-|ghp_|tvly-)[\w-]+/gi, '[隐藏]');
+}
+
 function parsed(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
@@ -64,8 +70,20 @@ export function outcome(name, content, result, sandbox = false) {
   return '完成';
 }
 
-export function record(session, kind, text) {
-  (session.events ??= []).push({ ts: Date.now(), kind, text: brief(text, 240) });
+export function record(session, kind, text, sandboxTool) {
+  (session.events ??= []).push({ ts: Date.now(), kind, text: brief(text, 240),
+    ...(sandboxTool ? {sandboxTool} : {}) });
+}
+
+// Apply the same live sandbox grant to summaries and full results. Older
+// timeline entries only carried the tool name in their formatted label.
+export function visibleEvents(events, tools) {
+  const allowed = new Set(tools.filter(t=>t.sandbox && t.authorized?.()).map(t=>t.id));
+  return events.filter(e => {
+    const name = e.sandboxTool || e.text?.match(/\b(mcp_[\w-]+_(?:exec|reset|zipline_upload)|zipline__upload)\b/)?.[1];
+    if (name) return allowed.has(name);
+    return !e.operationId && !['background','ready'].includes(e.kind);
+  });
 }
 
 const endings = { done:'会话结束', noreply:'未发言，结束', error:'会话出错', aborted:'会话中止' };
@@ -84,7 +102,10 @@ export function eventsFor(session) {
   if (session.endedAt && events.length) {
     events.push({ ts:session.endedAt, kind:'end', text:endings[session.status] || '会话结束' });
   }
-  return events.map((e,i) => ({ ...e, sessionId:session.id, seq:i, agentEvent:true }));
+  const source = Array.isArray(session.trigger)
+    ? session.trigger.map(m => m?.mid).filter(mid => /^-?\d+$/.test(String(mid))).slice(-8) : [];
+  return events.map((e,i) => ({ ...e, sessionId:session.id, seq:i, agentEvent:true,
+    ...((e.operationId || ['background','ready'].includes(e.kind)) && source.length ? {source} : {}) }));
 }
 
 export function mergeTimeline(messages, events) {
@@ -92,14 +113,16 @@ export function mergeTimeline(messages, events) {
 }
 
 export function eventLine(e) {
-  return `[${formatShortTime(e.ts)}] [我的操作 ${e.sessionId.slice(-8)}] ${e.text}`;
+  const ref = e.operationId ? ' · operationId=' + e.operationId : '';
+  const source = e.source?.length ? ' · 源消息 #' + e.source.join(' #') : '';
+  return `[${formatShortTime(e.ts)}] [我的操作 ${e.sessionId.slice(-8)}${ref}${source}] ${e.text}`;
 }
 
 // Keep chat pagination and cache anchors based on real QQ messages only.
 export function promptEvents(events) {
   const active = new Map();
   for (const e of events) {
-    if (e.kind === 'end') active.delete(e.sessionId);
+    if (['end','result','retry'].includes(e.kind)) active.delete(e.sessionId);
     else if (['background','ready'].includes(e.kind)) active.set(e.sessionId, e);
   }
   const recent = events.filter(e => {

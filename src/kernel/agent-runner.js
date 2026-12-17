@@ -1,8 +1,9 @@
-import { action, outcome, record } from '../agent-timeline.js';
+import { ChatSession } from './chat-session.js';
+import { action, outcome, record, visibleEvents } from '../agent-timeline.js';
 import { mcpTools } from './mcp.js';
 import { getConfig } from '../config.js';
 import { vendorOfConfig } from '../model-prices.js';
-import { buildSystemPrompt, buildUserPrompt, timelineSince } from '../prompt.js';
+import { formatEntry, buildSystemPrompt, buildUserPrompt, timelineSince } from '../prompt.js';
 import { chatCompletionWithRetry, addUsage, isRetryableError, resolveApiKey } from '../llm.js';
 import { toOpenAiTools, executeTool } from '../tools.js';
 import { canUseImageTools } from '../vision-scan.js';
@@ -115,11 +116,45 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
 
   const external = toolsCfg.enabled === false ? [] : await mcpTools(chatKey, abortSignal, runtime.toolDefs);
   const sandboxTools = external.filter(def => def.sandbox &&
-    !runtime.toolDefs.some(t => !t.sandboxMethod && (t.id === def.id || t.name === def.id))).map(def => def.id);
+    !runtime.toolDefs.some(t => !t.sandboxMethod && (t.id === def.id || t.name === def.id))).map(def => def.id).sort();
+  // ── 工具集过滤：唯一口径 ──
+  // 以前这里手写五层条件，加 Skill 后如果继续手写就会变成六层、两处各判一半。
+  // 现在统一交给 getToolAvailability()，并把不可用原因写进会话（UI 可解释）。
+  const availability = new Map();
+  const toolDefs = runtime.toolDefs.filter((d) => {
+    const st = getToolAvailability(d.id, {
+      skills: skillManager,
+      toolsCfg,
+      visionEnabled,
+      searchEnabled,
+      runtimeContext: skillContext
+    });
+    availability.set(d.id, st);
+    return st.enabled && !d.sandboxMethod;
+  });
+  // 排障面板：本次因为什么原因少了哪些工具
+  const excluded = [...availability.entries()]
+    .filter(([, st]) => !st.enabled)
+    .map(([id, st]) => ({ id, code: st.code, reason: st.reason }));
+  session.excludedTools = excluded;
+  for (const def of external) {
+    if (!toolDefs.some(t => t.id === def.id || t.name === def.id)) toolDefs.push(def);
+  }
+  // Stable tool order survives plugin reloads and MCP discovery order changes.
+  const openAiTools = toOpenAiTools(toolDefs).sort((a,b) =>
+    a.function.name < b.function.name ? -1 : a.function.name > b.function.name ? 1 : 0);
+
+  const conversation = new ChatSession(session, formatEntry);
+  const history = conversation.context(toolDefs);
+  session.conversation = { key:chatKey, revision:conversation.begin(!!session.conversation),
+    previousMessages:history.messages.length, compacted:history.compacted };
   const systemPrompt = buildSystemPrompt({ skillContext, sandboxTools });
   let userPrompt = buildUserPrompt({
     chatKey, kind, chatId, chatName,
     triggerEntries,
+    filterEvents: events => visibleEvents(events, toolDefs),
+    covered: history.covered,
+    sandboxStatus: sandboxTools.length ? runtime.sandboxStatus?.(chatKey) : null,
     store: runtime.store,
     sessions: runtime.sessions,
     memory: runtime.memory,
@@ -172,6 +207,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
 
   let messages = [
     { role: 'system', content: systemPrompt },
+    ...history.messages,
     { role: 'user', content: proactive
       ? `${userPrompt}\n\n【未读信息】（主动机会）群里已有一段时间没有新消息。可以发起新话题，也可以直接结束。`
       : userPrompt }
@@ -186,33 +222,9 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
   }
 
   // JSON 模式需要看到输入给模型的完整 messages（去工具之前）
-  session.inputMessages = structuredClone(messages.map((m) => ({ role: m.role, content: m.content })));
+  session.inputMessages = structuredClone(messages);
+  if (history.messages.length) session.promptChars += JSON.stringify(history.messages).length;
   runtime.sessions.update(session.id);
-
-  // ── 工具集过滤：唯一口径 ──
-  // 以前这里手写五层条件，加 Skill 后如果继续手写就会变成六层、两处各判一半。
-  // 现在统一交给 getToolAvailability()，并把不可用原因写进会话（UI 可解释）。
-  const availability = new Map();
-  const toolDefs = runtime.toolDefs.filter((d) => {
-    const st = getToolAvailability(d.id, {
-      skills: skillManager,
-      toolsCfg,
-      visionEnabled,
-      searchEnabled,
-      runtimeContext: skillContext
-    });
-    availability.set(d.id, st);
-    return st.enabled && !d.sandboxMethod;
-  });
-  // 排障面板：本次因为什么原因少了哪些工具
-  const excluded = [...availability.entries()]
-    .filter(([, st]) => !st.enabled)
-    .map(([id, st]) => ({ id, code: st.code, reason: st.reason }));
-  session.excludedTools = excluded;
-  for (const def of external) {
-    if (!toolDefs.some(t => t.id === def.id || t.name === def.id)) toolDefs.push(def);
-  }
-  const openAiTools = toOpenAiTools(toolDefs);
 
   const ctx = {
     chatKey, kind, chatId,
@@ -223,7 +235,20 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     botName: selfNickname,
     onebot: runtime.onebot,
     store: runtime.store,
-    historyEvents: options => runtime.store.timeline(chatKey, runtime.sessions, { ...options, exclude: session.id }),
+    readSandboxResult: (operationId, blocked) => {
+      const match = /^([a-z0-9]+-[0-9a-f]{8})\.(\d{1,6})$/.exec(operationId);
+      if (!match || match[1].length > 32 || match[1] === session.id) return null;
+      const prior = runtime.sessions.peek(match[1]);
+      if (!prior || prior.chatKey !== chatKey || prior.id !== match[1]) return null;
+      const event = prior.events?.[Number(match[2])];
+      if (event?.operationId !== operationId || event.kind !== 'result') return null;
+      const call = prior.messages?.[event.row]?.toolCall;
+      if (!call || call.operationId !== operationId ||
+          !toolDefs.some(t => t.sandbox && t.id === call.name && t.authorized())) return null;
+      if (!runtime.store.visibleRun(chatKey, prior, blocked)) return null;
+      return { name: call.name, isError: call.isError, result: call.result };
+    },
+    historyEvents: options => visibleEvents(runtime.store.timeline(chatKey, runtime.sessions, { ...options, exclude: session.id }), toolDefs),
     memory: runtime.memory,
     stickers: runtime.stickers,
     sender: runtime.sender,
@@ -407,7 +432,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     }
 
     const toolResults = [];
-    let backgroundSince, backgroundMessageId;
+    let backgroundSince, backgroundMessageId, backgroundRevision;
     const imageUserMessages = [];
     // 流式响应结束后，把 assistant 条目的 tool_calls 也同步到会话消息流（一次）
     const liveTool = runtime.sessions.current.get(session.id);
@@ -424,7 +449,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       session.webSearchCount = webSearchCount;
       const sandbox = toolDefs.find(t => t.id === name && t.sandbox);
       const label = action(name, safeParse(argsRaw), !!sandbox);
-      record(session, 'call', '调用 ' + label);
+      record(session, 'call', '调用 ' + label, sandbox?.id);
       markActivity(`正在调用 ${name}…`);
       // ── 工具执行前后钩子 ──
       // before-tool 可以**否决**一次调用（返回 {block:true, reason}）——
@@ -442,15 +467,17 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       const execute = () => executeTool(toolDefs, ctx, name, argsRaw);
       if (sandbox && !blocked && !backgroundSince) {
         backgroundSince = Date.now();
+        backgroundRevision = conversation.revision();
         // OneBot timestamps have only second precision. Use the archive cursor
         // so a message received in this same second isn't lost on resume.
         backgroundMessageId = runtime.store.recent(chatKey, { limit:1 })[0]?.id ?? 0;
       }
       const result = blocked
         ? { content: `错误：${blocked.reason || '该工具调用被 Skill 拒绝'}`, isError: true }
-        : sandbox ? await runtime.runSandbox(session, abortSignal, execute, markActivity, label)
+        : sandbox ? await runtime.runSandbox(session, abortSignal, execute, markActivity, label, conversation, name)
           : await execute();
       if (sandbox && !blocked && !sandbox.authorized()) {
+        if (result.taskId) conversation.settle(result.taskId, '任务授权已撤销，结果不再可用');
         runtime.sessionAbortMarks.add(session.id);
         throw Error('沙盒授权已撤销');
       }
@@ -478,9 +505,22 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
         contentStr = String(result.content);
       }
       const mediaNote = media.length ? ' · ' + media.length + ' 个媒体输入' : '';
-      record(session, 'result', label + ' · ' + outcome(name, contentStr, result, !!sandbox) + mediaNote);
+      record(session, 'result', label + ' · ' + outcome(name, contentStr, result, !!sandbox) + mediaNote, sandbox?.id);
       toolResults.push({ role: 'tool', tool_call_id: call.id, name, content: contentStr, isError: !!result.isError });
-      session.messages.push({ toolCall: { name, args: safeParse(argsRaw), result: contentStr.slice(0, 2000), isError: !!result.isError || !!result.partialFailure, partialFailure: !!result.partialFailure } });
+      const saved = { name, args: safeParse(argsRaw), result: contentStr.slice(0, 2000),
+        isError: !!result.isError || !!result.partialFailure, partialFailure: !!result.partialFailure };
+      if (sandbox && !blocked && (name.endsWith('_exec') || name === 'zipline__upload')) {
+        const operationId = session.id + '.' + (session.events.length - 1);
+        Object.assign(session.events.at(-1), { operationId, row: session.messages.length });
+        Object.assign(saved, { operationId, result: contentStr });
+      }
+      if (!blocked) {
+        if (name === 'send_message') conversation.sent(result.archiveIds || []);
+        else if (!sandbox || result.taskId) {
+          conversation.result({ ...saved, result:contentStr }, session.events.at(-1).text, result.taskId, !!sandbox);
+        }
+      }
+      session.messages.push({ toolCall: saved });
       if (media.length) {
         const imgCount = media.filter((p) => p.type === 'image_url').length;
         const vidCount = media.filter((p) => p.type === 'video_url').length;
@@ -563,7 +603,13 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     // 媒体消息跟随在全部 tool 结果之后（OpenAI 校验要求每个 tool_call 都有对应 tool 消息）
     messages.push(...imageUserMessages);
     if (backgroundSince && !runtime.isLatestRun(chatKey, seq)) {
-      const update = timelineSince(runtime, session, backgroundSince, backgroundMessageId);
+      const delta = conversation.context(toolDefs, {since:backgroundRevision});
+      // Only replay completed tool pairs. QQ inputs and replies are already
+      // delivered in chronological order by timelineSince.
+      for (const m of delta.messages) {
+        if (m.tool_calls || m.role === 'tool') messages.push(m);
+      }
+      const update = timelineSince(runtime, session, backgroundSince, backgroundMessageId, events => visibleEvents(events, toolDefs));
       if (update) messages.push({ role: 'user', content: update });
     }
     // 给 UI 的简化消息流（跳过纯 tool 结果的重复展示）

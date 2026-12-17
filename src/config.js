@@ -247,6 +247,7 @@ export const DEFAULT_CONFIG = {
     // 2026-09-25 改版：档位不再决定读取条数 —— 各档统一读 historyCount 条，
     // 档位退化为纯粹的"触发方式开关"（被艾特/关键词/随机/全部）。
     contextTier: 4,             // 1=仅艾特 2=+关键词 3=+随机 4=全响应
+    conversationChars: 48000,   // 持久会话近期操作的序列化字符预算，超出后按完整事件压缩
     historyCount: 80,           // 各档统一：响应时随【已读信息】带多少条历史
     keywords: [],               // 2 档的关键词表
     randomPercent: 10,          // 3 档：y% 概率

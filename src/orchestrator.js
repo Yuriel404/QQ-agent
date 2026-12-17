@@ -1,13 +1,5 @@
-// 编排器：事件驱动的"无状态运行"核心。
-//
-// 流程（对应需求）：
-//   机器人空闲 → 用户发言 → 防抖聚批(wakeDelayMs) → 新开会话（一次独立的 agent 处理）
-//   → 开始时把所有消息标记为已读（触发批作为【未读信息】）→ agent 用工具发言/决定不发言
-//   → 会话弃置（不留 LLM 历史）→ 发现 JSON 里有未读 → drainDelayMs 后再新开会话 → …
-//   → 直到没有未读 → 回到空闲。
-//
-// 每个聊天最多一个前台会话。沙盒等待期间释放前台名额，结果按原会话续接。
-// 不同会话之间并行，受 maxConcurrentRuns 全局限流。
+// 每个 chatKey 一个持久会话。防抖、主动唤醒和提醒分别创建短期 Run。
+// 每个聊天最多一个前台 Run。后台任务释放前台名额，由原 Run 接收完成事件。
 import { getConfig, storeConfigForChat } from './config.js';
 import { record } from './agent-timeline.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -40,6 +32,7 @@ export class Orchestrator {
       activeState: key => this.#activeState(key),
       isLatestRun: (key, seq) => this.runSeq.get(key) === seq,
       chatName: id => this.#chatName(id),
+      sandboxStatus: key => this.#sandboxStatus(key),
       runSandbox: (...args) => this.#runSandbox(...args),
       checkReminderDelivery: (...args) => this.#checkReminderDelivery(...args),
     };
@@ -660,8 +653,19 @@ export class Orchestrator {
     }
   }
 
+  #sandboxStatus(key) {
+    const id = this.sandboxRuns.get(key);
+    if (id) {
+      const ready = this.sessions.current.get(id)?.events?.at(-1)?.kind === 'ready';
+      return '你在本聊天先前发起的任务' + (ready ? '已返回结果，正在等待恢复回复' : '仍在后台执行') +
+        '。先前的处理会自动继续。可查历史和回答其他问题，不要重复执行或重置。';
+    }
+    if (this.sandboxRuns.size >= 8) return '全局后台任务名额已满，本聊天没有待处理的沙盒调用。';
+    return '本聊天没有待处理的沙盒调用。需要时可继续使用原有 /work。';
+  }
+
   // 保留原会话的工具调用栈，只借出前台执行名额。等待期间同一聊天可开启新会话。
-  async #runSandbox(session, signal, execute, markActivity, label) {
+  async #runSandbox(session, signal, execute, markActivity, label, conversation, name) {
     const { chatKey, id } = session;
     signal.throwIfAborted();
     // 等待模型或工具钩子期间可能已暂停，此时不能再启动远端脚本。
@@ -671,20 +675,24 @@ export class Orchestrator {
     }
     if (this.activeRuns.get(chatKey) !== id) throw Error('会话已失去执行权');
     if (this.sandboxRuns.has(chatKey) || this.sandboxRuns.size >= 8) {
-      return { isError: true, content: '沙盒正在处理其他任务，本次未执行，请勿在本轮重复调用。' };
+      return { isError: true, content: '本次未执行。' + this.#sandboxStatus(chatKey) };
     }
+    const taskId = conversation.submit(name, label);
+    const task = { id:taskId, name, status:'running', startedAt:Date.now() };
+    (session.tasks ??= []).push(task);
     session.sandboxStarted = true;
     this.sandboxRuns.set(chatKey, id);
     this.activeRuns.delete(chatKey);
     this.runningChats.delete(chatKey);
     try {
-      record(session, 'background', '沙盒后台执行中，请勿重复执行 · ' + label);
+      record(session, 'background', '沙盒后台执行中，请勿重复执行 · ' + label + ' · ' + taskId, name);
       markActivity('沙盒后台执行中…');
       this.emit('chat-update', chatKey);
       this.#scheduleUnread(chatKey);
       const result = await execute();
       signal.throwIfAborted();
-      record(session, 'ready', '已收到沙盒结果，等待继续 · ' + label);
+      task.status = 'ready';
+      record(session, 'ready', '已收到沙盒结果，等待继续 · ' + label, name);
       markActivity('已收到沙盒结果，等待继续…');
       const deadline = Date.now() + 180000;
       const occupied = () => this.runningChats.has(chatKey) || this.pendingWake.has(chatKey) ||
@@ -707,9 +715,13 @@ export class Orchestrator {
       }
       this.activeRuns.set(chatKey, id);
       this.runningChats.add(chatKey);
-      return result;
+      task.status = result.isError ? 'failed' : 'done';
+      return { ...result, taskId };
     } finally {
       this.sandboxRuns.delete(chatKey);
+      task.endedAt = Date.now();
+      if (['running','ready'].includes(task.status)) task.status = 'unknown';
+      if (task.status === 'unknown') conversation.settle(taskId, '结果未知，请核对工作区，勿重跑');
       this.emit('chat-update', chatKey);
     }
   }

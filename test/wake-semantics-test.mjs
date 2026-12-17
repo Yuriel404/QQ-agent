@@ -57,7 +57,7 @@ await check('A2 触发消息（@）：保持未读进倒计时；窗口内追加
 await check('A3 边界：已读闲聊进【已读信息】，触发批进【未读信息】', async () => {
   await waitFor(() => llmCount() >= 1, 5000, 'LLM 请求到达');
   const req = llm.state.requests[0];
-  const userText = String(req.messages[1].content);
+  const userText = String(req.messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
   // 用完整段头定位（引导说明正文里也引用了段名，浅匹配会拿到正文行）
   const pastIdx = userText.indexOf('【已读信息】以下是');
   const wakeIdx = userText.indexOf('【未读信息】以下');
@@ -77,7 +77,7 @@ await check('B1 4 档：任意消息必触发会话，且同为"触发 + 聚批"
   const before = llmCount();
   pushGroupMsg(111, '张三', '随便说点什么', 9101);
   await waitFor(() => llmCount() > before, 5000, '4 档必触发');
-  const userText = String(llm.state.requests.at(-1).messages[1].content);
+  const userText = String(llm.state.requests.at(-1).messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
   assert.ok(userText.includes('随便说点什么'), '触发消息应进【未读信息】');
 });
 await settle();
@@ -125,7 +125,7 @@ await check('D1 旧积压（未经 onIncoming 的遗留未读）沉入【已读�
   const before = llmCount();
   pushGroupMsg(111, '张三', '@覆盖Bot 看看这段历史', 31000);
   await waitFor(() => llmCount() > before, 8000, '触发运行');
-  const userText = String(llm.state.requests.at(-1).messages[1].content);
+  const userText = String(llm.state.requests.at(-1).messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
   // 2026-09-25 锚点改版后顺序 = 记忆 → 已读信息 → 未读信息（记忆在已读之前），
   // 已读段切片的右边界改用【未读信息】；锚定轮还可能在中间多出【新已读信息】段。
   const pastText = userText.slice(userText.indexOf('【已读信息】以下是'), userText.indexOf('【未读信息】以下'));
@@ -184,7 +184,7 @@ await check('E2 运行期间的 @：会话结束后补判定触发 → 从 @ 消
   // 会话结束 → drain → 补判定 → @ 触发
   const callsAfterE2 = llmCount();
   await waitFor(() => llmCount() > callsAfterE2, 10000, '运行期 @ 应触发');
-  const userText = String(llm.state.requests.at(-1).messages[1].content);
+  const userText = String(llm.state.requests.at(-1).messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
   const wakeText = userText.slice(userText.indexOf('【未读信息】以下'));
   assert.ok(wakeText.includes('运行期被点名'), '运行期 @ 应进【未读信息】');
   assert.ok(!wakeText.includes('运行期又一句闲聊'), '@ 之前的闲聊不应进【未读信息】（沉入已读信息）');

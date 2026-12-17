@@ -573,7 +573,9 @@ function renderSessionDetail(s) {
       model: s.model || '',
       systemPrompt: s.systemPrompt || '',
       userPrompt: s.userPrompt || '',
-      inputMessages: (s.inputMessages || []).map((m) => ({ role: m.role, content: m.content })),
+      conversation: s.conversation,
+      tasks: s.tasks,
+      inputMessages: s.inputMessages || [],
       llmMessages: (s.messages || []).filter((m) => m.role === 'assistant').map((m) => ({
         role: m.role,
         content: m.content,
@@ -601,10 +603,18 @@ function renderSessionDetail(s) {
           <div class="coll-body">${esc(s.systemPrompt)}</div>
         </details>`);
     }
+    if (s.conversation) {
+      const c = s.conversation;
+      const tasks = (s.tasks || []).map(t => esc(t.name) + ' · ' + esc(t.status)).join('，');
+      html.push(`<details class="collapsible">
+        <summary>持久会话 · ${esc(c.key)} · 版本 ${Number(c.revision)} · 历史 ${Number(c.previousMessages)} 条 · 摘要 ${Number(c.compacted)} 条</summary>
+        <div class="coll-body">${tasks ? '后台任务 ' + tasks + '\n' : ''}${esc(JSON.stringify((s.inputMessages || []).slice(1,1+c.previousMessages),null,2))}</div>
+      </details>`);
+    }
     if (s.userPrompt) {
       html.push(`
         <details class="collapsible">
-          <summary>本次输入（${s.userPrompt.length} 字符 —— 零对话历史，全部来自 JSON 存档）</summary>
+          <summary>本次输入（${s.userPrompt.length} 字符 · 本轮动态上下文）</summary>
           <div class="coll-body">${esc(s.userPrompt)}</div>
         </details>`);
     }

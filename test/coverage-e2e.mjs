@@ -2,7 +2,7 @@
 //
 // 覆盖：
 //   - 群消息 → 触发 → 工具发言 → 存档 → 已读（完整链路）
-//   - 零历史成本模型（每次会话 messages 恒为 system+user）
+//   - 首次请求从 system+user 开始
 //   - 白名单拦截 / 私聊 / 引用消息
 //   - 响应档位命中与不命中（不命中零 token）
 //   - 暂停与恢复
@@ -85,10 +85,10 @@ c.section('1. 群消息端到端');
   await c.check('模型请求结构：零历史（system + user 两条）', () => {
     const req = llm.state.requests[0];
     assert.ok(req, '应至少有一次 LLM 调用');
-    assert.equal(req.messages.length, 2, `零历史模型要求 messages 恒为 2 条，实际 ${req.messages.length}`);
+    assert.equal(req.messages.length, 2, `首次请求 messages 应为 2 条，实际 ${req.messages.length}`);
     assert.equal(req.messages[0].role, 'system');
     assert.equal(req.messages[1].role, 'user');
-    assert.ok(String(req.messages[1].content).includes('在吗？'), '用户消息应含触发文本');
+    assert.ok(String(req.messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content).includes('在吗？'), '用户消息应含触发文本');
     assert.ok(Array.isArray(req.tools) && req.tools.length > 0, '应下发工具集');
   });
 
@@ -181,7 +181,7 @@ c.section('4. 引用消息');
     });
     await waitFor(() => llm.state.requests.length > before, 6000, '引用消息触发');
     const req = llm.state.requests.at(-1);
-    const userText = String(req.messages[1].content);
+    const userText = String(req.messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
     assert.ok(userText.includes('张三说的对'), '应含正文');
     assert.ok(userText.includes('被引用') || userText.includes('[引用'), '应把引用关系解析进提示词');
   });
@@ -541,7 +541,7 @@ c.section('9. 工具 execute 行为');
     orch.stopReminderLoop();
     await Promise.all([orch.checkDueReminders(), orch.checkDueReminders()]);
     assert.equal(llm.state.requests.length, start + 1);
-    const prompt = llm.state.requests[start].messages.find(m => m.role === 'user').content;
+    const prompt = llm.state.requests[start].messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content;
     for (const text of ['【本会话的定时提醒已到期】', '检查事项甲', '检查事项乙']) assert.ok(prompt.includes(text));
     assert.ok(!prompt.includes(blocked.text));
     assert.equal(orch.reminders.due().filter(r => r.chatKey === 'group:456').length, 0);
@@ -597,7 +597,7 @@ c.section('9. 工具 execute 行为');
     assert.ok(orch.reminders.pending(survivor.chatKey).some(r => r.id === survivor.id));
     llm.state.script[start + 1] = { toolCalls: [{ name: 'finish', args: { summary: '处理完成' } }] };
     await orch.checkDueReminders();
-    const latestPrompt = llm.state.requests[start + 1].messages.find(m => m.role === 'user').content;
+    const latestPrompt = llm.state.requests[start + 1].messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content;
     assert.ok(!latestPrompt.includes(cancelled.text) && latestPrompt.includes(survivor.text));
     assert.equal(orch.reminders.pending(survivor.chatKey).length, 0);
   });

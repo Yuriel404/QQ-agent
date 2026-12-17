@@ -34,6 +34,7 @@ export function setup(registerTool) {
         const note = ['已发送。不要输出"已发送"类汇报，继续思考下一步或直接结束。'];
         if (result.failed.length) note.push(`（另有 ${result.failed.length} 条发送失败：${result.failed.map((f) => '第' + (f.index + 1) + '条 ' + f.error).join('；')}——成功的不需要重发，送达状态未知时请勿重发）`);
         const receipt = ok({ sent: result.sent.length, messageIds: result.sent.map((s) => s.messageId), note: note.join('') });
+        receipt.archiveIds = result.sent.map(s => s.localId).filter(Number.isInteger);
         if (result.failed.length) receipt.partialFailure = true;
         return receipt;
       } catch (error) {

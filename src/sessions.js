@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { forgetRuns } from './kernel/chat-session.js';
 import { eventsFor } from './agent-timeline.js';
 import { DATA_DIR } from './config.js';
 
@@ -359,6 +360,7 @@ export class SessionRegistry {
         const files = fs.readdirSync(SESSIONS_DIR).filter((f) => f.endsWith('.json')).sort();
         if (files.length > this.keepFiles) {
           for (const f of files.slice(0, files.length - this.keepFiles)) {
+            if (this.current.has(f.slice(0,-5))) continue;
             try { fs.unlinkSync(path.join(SESSIONS_DIR, f)); } catch { /* ignore */ }
           }
         }
@@ -406,6 +408,7 @@ export class SessionRegistry {
     const s = this.current.get(id);
     // 正在运行的会话不能删（usage 还在累加，删了账就乱了）；等待中的可以
     if (s && s.status === 'running') return false;
+    forgetRuns(this.index.find(e => e.id === id)?.chatKey, new Set([id]));
     this.current.delete(id);
     this.#eventCache.delete(id);
     const before = this.index.length;
@@ -428,15 +431,19 @@ export class SessionRegistry {
       if (s && (s.status === 'running' || s.status === 'waiting')) keepIds.add(id);
     }
     let removed = 0;
+    const removedRuns = new Map();
     const remaining = [];
     for (const e of this.index) {
       if (keepIds.has(e.id)) { remaining.push(e); continue; }
       removed++;
+      if (!removedRuns.has(e.chatKey)) removedRuns.set(e.chatKey, new Set());
+      removedRuns.get(e.chatKey).add(e.id);
       try {
         const f = path.join(SESSIONS_DIR, `${e.id}.json`);
         if (fs.existsSync(f)) fs.unlinkSync(f);
       } catch { /* ignore */ }
     }
+    for (const [key, ids] of removedRuns) forgetRuns(key, ids);
     this.#eventCache.clear();
     this.index = remaining;
     this.#scheduleIndexCacheWrite();
