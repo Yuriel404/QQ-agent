@@ -145,7 +145,7 @@ export function formatStickerList(entries, query = '', limit = 48) {
  * rotatePeriodMin <= 0 时关闭轮换；now 仅用于测试注入稳定的轮次。
  * withId 未显式设置时，max <= 15 才附带 id，避免提示词无谓膨胀。
  */
-export function buildStickerContext(entries, max = 10, { rotatePeriodMin = 60, now = Date.now(), withId = Number(max) <= 15 } = {}) {
+export function buildStickerContext(entries, max = 10, { rotatePeriodMin = 60, now = Date.now(), stableOrder = false, withId = Number(max) <= 15 } = {}) {
   const list = (Array.isArray(entries) ? entries : []).map(normalizeStickerEntry).filter(Boolean);
   if (!list.length) return '';
   const total = Math.max(1, Math.min(30, Number(max) || 10));
@@ -177,6 +177,8 @@ export function buildStickerContext(entries, max = 10, { rotatePeriodMin = 60, n
     selected = [...stable, ...shuffled.slice(0, total - stableCount)];
   }
 
+  // 先按原策略选取，再固定展示顺序，使用次数变化不再打乱相同集合。
+  if (stableOrder) selected.sort((a, b) => String(a.id).localeCompare(String(b.id)));
   const lines = selected.map((e) => {
     const label = e.desc || e.localNote || '（无备注，可先看图）';
     const extra = e.tags?.length ? ` [${e.tags.join('/')}]` : '';

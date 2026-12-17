@@ -485,7 +485,7 @@ export class MemoryStore {
    * 生成提示词里的【对群友的印象】摘要。
    * opts.userIds 提供时只包含这些成员（相关成员注入，控制 token）。
    */
-  formatForPrompt(chatKey, { userIds = null } = {}) {
+  formatForPrompt(chatKey, { userIds = null, records = null } = {}) {
     const notes = getConfig().memberNotes || {};
     const all = this.members(chatKey);
     if (!all.length) return '';
@@ -499,6 +499,7 @@ export class MemoryStore {
       const who = notes[String(m.userId)] || m.name || String(m.userId || '') || '某人';
       for (const e of m.impressions.slice(-3)) lines.push(`- ${who}：${e.content}`);
     }
+    if (records) records.push(...lines);
     return lines.join('\n');
   }
 

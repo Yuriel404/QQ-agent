@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // 系统提示定义 QQ 工具协议与安全规则；每轮用户消息只包含这次处理所需的数据。
 import { getConfig } from './config.js';
 // 滑条换算放在独立模块（零依赖），避免 config.js ↔ prompt.js 循环依赖。
@@ -464,7 +465,7 @@ export function resolvePromptAnchor({ readMessages = [], allReadMessages = null,
   // 无锚点 / 上轮锚点为空：本轮滑窗直接成为新锚点（mode=reset 表示"锚点从本轮开始"）。
   // 注意锚点取**全部窗口**（不截尾）：锚点 readIds = 全部已读 id —— 下一轮锚定
   // 复用时的"已读信息"就等于本轮发出去的，追加预算从这之后起算。
-  // ⚠️ 成员集取"全量已读池 + 本轮触发批"的成员：reset 的典型诱因就是新群友
+  // ⚠️ 成员集取"当前窗口 + 本轮触发批"的成员：reset 的典型诱因就是新群友
   // 加入 —— 他此刻在触发批里（已读池排除触发批，还收不到），下一轮他的消息
   // 沉淀进已读池时若不在锚点成员集里，又会触发一次 reset，永远锚不住。
   const freshAnchor = () => ({
@@ -472,7 +473,7 @@ export function resolvePromptAnchor({ readMessages = [], allReadMessages = null,
     anchor: {
       readIds: reads.map((m) => m.id),
       readCount: reads.length,
-      memberIds: [...new Set([...collectMemberIds(pool), ...collectMemberIds(triggerEntries || [])])]
+      memberIds: [...new Set([...collectMemberIds(reads), ...collectMemberIds(triggerEntries || [])])]
     },
     anchorMessages: reads,
     extraMessages: []
@@ -531,6 +532,26 @@ function collectMemberIds(messages) {
 
 /**
  * 组装一次运行的用户消息（不携带任何 LLM 对话历史）。
+// 只保存完整记录的摘要。成员可能按更新时间重排，因此逐条匹配并保留重复项。
+export function layoutRecords(records, previous) {
+  const ids = records.map(row => createHash('sha256').update(row).digest('base64'));
+  const reset = () => ({ head: records, tail: [], anchor: ids.length <= 256 ? ids : null });
+  if (!previous?.length || previous.length > records.length) return reset();
+  const pending = new Map();
+  ids.forEach((id, index) => {
+    if (!pending.has(id)) pending.set(id, []);
+    pending.get(id).push(index);
+  });
+  const head = [], used = new Set();
+  for (const id of previous) {
+    const index = pending.get(id)?.shift();
+    if (index === undefined) return reset();
+    head.push(records[index]);
+    used.add(index);
+  }
+  return { head, tail: records.filter((_, i) => !used.has(i)), anchor: previous };
+}
+
  * ctx: { chatKey, kind, chatId, chatName, triggerEntries, stickerEntries, selfNickname,
  *        contextLimit, tierInfo, activeTopic, memory, store, session, proactive,
  *        promptAnchor: { prev, maxExtraRead } }（prev = 上一轮锚点状态，orchestrator 维护）
@@ -561,11 +582,11 @@ export function buildUserPrompt(ctx) {
   const anchorMaxExtra = Math.max(0, Number(anchorCfg.maxExtraRead) || 0);
   let anchorDecision = null;
   if (anchorEnabled) {
-    // 成员集差集：本轮全量已读 + 触发批里"锚点成员集"没有的群友 = 新加入话题的人
+    // 成员集差集：本轮滑窗已读 + 触发批里"锚点成员集"没有的群友 = 新加入话题的人
     // （触发批也要算 —— 新群友第一次发言就是触发消息，漏算会错过 reset 的时机）
     const prevMemberIds = new Set((ctx.promptAnchor?.prev?.memberIds || []).map(String));
     const newUsers = new Set();
-    for (const m of [...(pastPool.messages || []), ...(ctx.triggerEntries || [])]) {
+    for (const m of [...(past.messages || []), ...(ctx.triggerEntries || [])]) {
       if (m.senderId && !m.self && !prevMemberIds.has(String(m.senderId))) newUsers.add(String(m.senderId));
     }
     anchorDecision = resolvePromptAnchor({
@@ -613,7 +634,8 @@ export function buildUserPrompt(ctx) {
   const parts = [];
   // 表情包（目录本身）。活跃度档位已并入系统提示的【表情包策略】段，这里不再重复引导。
   if (cfg.sticker?.enabled !== false) {
-    const stickerCtx = buildStickerContext(ctx.stickerEntries || [], Number(cfg.sticker?.promptMaxStickers) || 10);
+    const stickerCtx = buildStickerContext(ctx.stickerEntries || [], Number(cfg.sticker?.promptMaxStickers) || 10,
+      { stableOrder: anchorEnabled });
     if (stickerCtx) parts.push(stickerCtx);
   }
 
@@ -641,7 +663,11 @@ export function buildUserPrompt(ctx) {
       if (m.senderId && !m.self) relevantUserIds.add(String(m.senderId));
     }
   }
-  const memText = ctx.memory.formatForPrompt(ctx.chatKey, { userIds: [...relevantUserIds] });
+  const rows = [];
+  const currentMemory = ctx.memory.formatForPrompt(ctx.chatKey, { userIds: [...relevantUserIds], records: rows });
+  const layout = layoutRecords(rows, anchored ? ctx.promptAnchor?.prev?.memory : null);
+  if (anchorDecision?.anchor) anchorDecision.anchor.memory = layout.anchor;
+  const memText = rows.length ? layout.head.join('\n') : currentMemory;
 
   // 记忆段（锚定模式的字节前缀从这段开始跨轮不变）
   if (memText) parts.push(`【记忆】\n${memText}`);
@@ -669,6 +695,8 @@ export function buildUserPrompt(ctx) {
 
   // ── 此刻状态段已删除（2026-09-25 改版）──
   // 原"群名/最近消息密度/距上次发言 N 分钟"三行整体移除：这些信息模型
+  if (layout.tail.length) parts.push('【追加记忆】\n' + layout.tail.join('\n'));
+
   // 从【已读信息】的时间戳和内容里能自然感知，单独罗列反而助长"汇报式"
   // 开场（"好久没人说话了，我来开个话题"）。selfNickname 仍用于 @ 标签判定。
 

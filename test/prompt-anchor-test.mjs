@@ -100,7 +100,10 @@ const prefix1 = prefixOf(r1.up);
 
 // ═══ 轮 2：乙发 H（紧接触发，G 已沉淀为已读）═══
 const H = pushUnread('uB', '乙', 'H');
+memory.append(CHAT, 'memberImpression', '甲的新增印象', { userId: 'uA', target: '甲' });
 const r2 = runOnce([H], anchor1);
+assert.equal(r2.up.split('甲的新增印象').length, 2);
+assert.ok(r2.up.indexOf('甲的新增印象') > r2.up.indexOf('【新已读信息】以下是'));
 assert.equal(r2.session.promptAnchorMode, 'anchored', '连续触发第二轮应锚定（核心场景）');
 // 【已读信息】= 锚点 BCDEF 原样（5 条，不受 historyCount 截尾）。
 // ⚠️ 完整段头定位（'【已读信息】以下是'）—— 引导说明正文里有裸的

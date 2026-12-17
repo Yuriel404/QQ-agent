@@ -155,8 +155,11 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
   // buildUserPrompt 已把新状态写进 session.promptAnchorState；失败重试会
   // 重置该字段（#resetSessionForRetry），届时旧锚点继续生效（幂等：同一批
   // 消息重新锚定出相同前缀）。
-  if (session.promptAnchorState) runtime.promptAnchors.set(chatKey, session.promptAnchorState);
-  else runtime.promptAnchors.delete(chatKey);
+  runtime.promptAnchors.delete(chatKey);
+  if (session.promptAnchorState) {
+    runtime.promptAnchors.set(chatKey, session.promptAnchorState);
+    if (runtime.promptAnchors.size > 64) runtime.promptAnchors.delete(runtime.promptAnchors.keys().next().value);
+  }
   runtime.sessions.update(session.id);
   runtime.emit('session-update', session.id);
 
