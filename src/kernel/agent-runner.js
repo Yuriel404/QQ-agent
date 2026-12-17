@@ -442,7 +442,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
         contentStr = String(result.content);
       }
       toolResults.push({ role: 'tool', tool_call_id: call.id, name, content: contentStr, isError: !!result.isError });
-      session.messages.push({ toolCall: { name, args: safeParse(argsRaw), result: contentStr.slice(0, 2000), isError: !!result.isError } });
+      session.messages.push({ toolCall: { name, args: safeParse(argsRaw), result: contentStr.slice(0, 2000), isError: !!result.isError || !!result.partialFailure, partialFailure: !!result.partialFailure } });
       if (media.length) {
         const imgCount = media.filter((p) => p.type === 'image_url').length;
         const vidCount = media.filter((p) => p.type === 'video_url').length;

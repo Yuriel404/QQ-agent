@@ -1,8 +1,26 @@
+import { logger } from './logger.js';
 // OneBot v11 客户端：WebSocket 只收事件，HTTP API 负责发送与查询。
 // （原版经 @snowluma/sdk 收事件；这里直接实现标准 OneBot v11，去掉 SDK 补丁依赖。）
 import WebSocket from 'ws';
 import { sanitizeUserText, escapeCqText } from './util.js';
 import { skillManager } from './skills/manager.js';
+
+function sendFailure(action, category, status) {
+  const labels = {
+    authorization: '鉴权失败，请检查 OneBot HTTP 令牌',
+    rate: '协议端限流，请稍后再试',
+    timeout: '响应超时，送达状态未知，请勿重复发送',
+    network: '网络连接异常，送达状态未知，请检查网关',
+    unavailable: '协议端暂不可用，送达状态未知',
+    invalid: '缺少有效的消息回执，送达状态未知',
+    rejected: '协议端拒绝发送，请检查参数、群权限或禁言状态'
+  };
+  const detail = status ? ' · ' + status : '';
+  const error = new Error(`OneBot ${action} 发送失败 · ${labels[category]}${detail}`);
+  error.diagnostic = { action, category, status };
+  logger.warn('sender', error.message);
+  return error;
+}
 
 const RECONNECT_MIN_MS = 3000;
 const RECONNECT_MAX_MS = 30000;
@@ -274,6 +292,7 @@ export class OneBotClient {
 
   /** OneBot HTTP API（发送与查询都走这里）。 */
   async call(action, params = {}, timeoutMs = null) {
+    const sending = /^(?:send_(?:group_|private_)?(?:forward_)?msg|(?:friend|group|send)_poke)$/.test(action);
     // ── 超时按 action 分档（这里修过一个真实故障）──────────────────────────
     // 原来一律 15 秒。查询类够用，但**发送类不够**：图片/视频以 base64 或大 body
     // 发出去时，协议端要走完「接收 body → 解码 → 上传腾讯服务器 → 返回」，
@@ -298,20 +317,34 @@ export class OneBotClient {
       // 只会得到一句没法排查的话。这里把 cause 链挖出来再抛。
       const cause = describeCause(error);
       const aborted = /timeout|abort/i.test(cause) || error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      if (sending) throw sendFailure(action, aborted ? 'timeout' : 'network');
       throw new Error(aborted
         ? `OneBot ${action} 超时（${Math.round(limit / 1000)} 秒未完成）：${cause}`
         : `OneBot ${action} 请求失败：${cause}`);
     }
-    const body = await res.json().catch(() => null);
+    const body = await res.json().catch(error => {
+      if (sending && res.ok && ['TimeoutError', 'AbortError'].includes(error.name)) throw sendFailure(action, 'timeout');
+      return null;
+    });
     if (!res.ok) {
+      if (sending) {
+        const category = [401,403].includes(res.status) ? 'authorization' : res.status === 429 ? 'rate'
+          : [408,504].includes(res.status) ? 'timeout' : res.status >= 500 ? 'unavailable' : 'rejected';
+        throw sendFailure(action, category, 'HTTP ' + res.status);
+      }
       const hint = [401, 403].includes(res.status) ? '，请检查 OneBot HTTP 令牌'
         : res.status === 426 ? '，请检查是否误填了 WebSocket 端口'
         : String(body?.wording || body?.message || '').slice(0, 200);
       throw new Error('OneBot ' + action + ' HTTP ' + res.status + hint);
     }
     if (!body || (body.retcode != null ? body.retcode !== 0 : body.status !== 'ok') || body.status === 'failed') {
+      if (sending) throw sendFailure(action, body ? 'rejected' : 'invalid',
+        Number.isSafeInteger(body?.retcode) ? 'retcode=' + body.retcode : undefined);
       const reason = String(body?.wording || body?.message || '无有效响应').slice(0, 240);
       throw new Error('OneBot ' + action + ' 失败: retcode=' + (body?.retcode ?? body?.status ?? '?') + ' ' + reason);
+    }
+    if (/^send_(group|private)_msg$/.test(action) && !/^-?\d+$/.test(String(body.data?.message_id ?? ''))) {
+      throw sendFailure(action, 'invalid');
     }
     return body.data;
   }

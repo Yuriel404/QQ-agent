@@ -185,11 +185,11 @@ export class SendQueue {
       if (r.status === 'fulfilled') sent.push(r.value);
       // 带上 index 和原文：调用方需要知道"哪一条"失败了（才能重发或告知模型）。
       // 原先 failed 里只有 error，没有任何定位信息。
-      else failed.push({ index: i, text: parts[i], error: String(r.reason?.message ?? r.reason) });
+      else failed.push({ index: i, text: parts[i], diagnostic: r.reason?.diagnostic, error: String(r.reason?.message ?? r.reason) });
     }
     // 部分成功也要让调用方知道：原先只在"全败"时抛错，部分成功会静默丢消息
     if (failed.length > 0) {
-      const detail = failed.map((f) => `第${f.index + 1}条「${String(f.text).slice(0, 20)}」：${f.error}`).join('；');
+      const detail = failed.map((f) => `第${f.index + 1}条：${f.error}`).join('；');
       if (sent.length === 0) throw new Error(detail);
       console.warn(`[sender] 部分发送失败（${failed.length}/${parts.length}）：${detail}`);
     }
@@ -221,6 +221,7 @@ export class SendQueue {
       try {
         data = await sendVia(primary);
       } catch (firstError) {
+        if (firstError.diagnostic && firstError.diagnostic.category !== 'rejected') throw firstError;
         if (primary.toLowerCase().startsWith('file:///')) {
           // 本地文件：读出来转 base64 内联再试一次 —— 协议端不同机 / 路径权限 /
           // file:/// 解析差异都可能拒收本地形态，而 base64 是最通用的兜底
@@ -246,7 +247,9 @@ export class SendQueue {
             this.log?.(`[sender] 表情直链发送失败（${firstError?.message ?? firstError}），改用协议端缓存重试`);
             data = await sendVia(cached);
           }
-        } catch { /* 继续走回退 2 */ }
+        } catch (error) {
+          if (error.diagnostic && error.diagnostic.category !== 'rejected') throw error;
+        }
         // 回退 2：下载直链转 base64 内联（此刻直链可能恰好还有效；或已被
         // image-compat 等场景缓存过）。上限 15MB，防超大图拖垮发送。
         if (!data) {
@@ -315,7 +318,7 @@ export class SendQueue {
       } catch (error) {
         // file:// 失败 → 回退 base64（协议端不同机、路径不可读、权限不足等）。
         // 只在**有 dataUrl 备份**且**确实是 local 路径**时才回退，避免无意义重试。
-        if (!file || !dataUrl) throw error;
+        if (!file || !dataUrl || (error.diagnostic && error.diagnostic.category !== 'rejected')) throw error;
         this.log?.(`本地路径发送失败（${error?.message ?? error}），回退 base64 重试一次`);
         data = await this.onebot.sendImage(kind, id, dataUrl, {
           replyToMessageId: options.replyToMessageId ?? null,

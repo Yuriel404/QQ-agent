@@ -602,7 +602,7 @@ function renderSessionDetail(s) {
               <span class="tool-ico">${ico}</span>
               <span class="tool-name-flow">${esc(item.toolCall.name)}</span>
               <span class="tool-label">${esc(label)}</span>
-              ${err ? '<span class="badge err">失败</span>' : '<span class="badge ok">成功</span>'}
+              ${item.toolCall.partialFailure ? '<span class="badge err">部分失败</span>' : err ? '<span class="badge err">失败</span>' : '<span class="badge ok">成功</span>'}
             </summary>
             <div class="coll-body">
               <div class="tool-args">${esc(JSON.stringify(item.toolCall.args, null, 1))}</div>

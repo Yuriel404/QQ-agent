@@ -32,8 +32,10 @@ export function setup(registerTool) {
         ctx.session.sent.push(...result.sent.map((s) => ({ type: 'text', text: s.text, at: s.at })));
         ctx.emit('session-update', ctx.session.id);
         const note = ['已发送。不要输出"已发送"类汇报，继续思考下一步或直接结束。'];
-        if (result.failed.length) note.push(`（另有 ${result.failed.length} 条发送失败：${result.failed.map((f) => f.error).join('；')}——成功的不需要重发，失败的请稍后再试或减少条数）`);
-        return ok({ sent: result.sent.length, messageIds: result.sent.map((s) => s.messageId), note: note.join('') });
+        if (result.failed.length) note.push(`（另有 ${result.failed.length} 条发送失败：${result.failed.map((f) => '第' + (f.index + 1) + '条 ' + f.error).join('；')}——成功的不需要重发，送达状态未知时请勿重发）`);
+        const receipt = ok({ sent: result.sent.length, messageIds: result.sent.map((s) => s.messageId), note: note.join('') });
+        if (result.failed.length) receipt.partialFailure = true;
+        return receipt;
       } catch (error) {
         return err(error?.message ?? error);
       }
@@ -88,8 +90,10 @@ export function setup(registerTool) {
         ctx.session.sent.push(...result.sent.map((s) => ({ type: 'text', text: s.text, to: wantTarget })));
         ctx.emit('session-update', ctx.session.id);
         const note = [`已发送到 ${wantTarget}。不要输出汇报。`];
-        if (result.failed.length) note.push(`（另有 ${result.failed.length} 条发送失败：${result.failed.map((f) => f.error).join('；')}）`);
-        return ok({ sent: result.sent.length, messageIds: result.sent.map((s) => s.messageId), note: note.join('') });
+        if (result.failed.length) note.push(`（另有 ${result.failed.length} 条发送失败：${result.failed.map((f) => '第' + (f.index + 1) + '条 ' + f.error).join('；')}）`);
+        const receipt = ok({ sent: result.sent.length, messageIds: result.sent.map((s) => s.messageId), note: note.join('') });
+        if (result.failed.length) receipt.partialFailure = true;
+        return receipt;
       } catch (error) {
         return err(error?.message ?? error);
       }
