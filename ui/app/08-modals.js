@@ -1340,6 +1340,7 @@ async function saveConfig({ quiet = false } = {}) {
     patch.api = {
       ...(c.api || {}),
       temperature: Math.min(2, Math.max(0, Number(val('#sc-temperature', c.api?.temperature ?? 0.8)) || 0.8)),
+      stream: $('#sc-stream')?.checked ?? c.api?.stream ?? false,
       maxRounds: Math.min(40, Math.max(1, Number(val('#sc-maxrounds', c.api?.maxRounds ?? 12)) || 12)),
       thinkingMode,
       thinkingEffort: effortValid ? effort : ''

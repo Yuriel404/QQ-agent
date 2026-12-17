@@ -3,6 +3,7 @@ export function createPublisher(streams, sessions) {
   const emit = (type, payload) => {
     if (!streams.clients.size) return;
     let line = null;
+    if (type === 'session-update' && typeof payload === 'string') payload = { sessionId: payload };
     if (type === 'session-update' && payload?.sessionId) {
       try {
         // peek：只序列化、不修改，不需要 get() 那份全量 structuredClone

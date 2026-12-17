@@ -1,12 +1,32 @@
 // 〔SSE / 会话视图〕——M9 拆分第 3 段
 'use strict';
 // ── SSE ──
+const previews = new Map();
+function paintGeneration(id) {
+  const box = $('#generation-preview');
+  if (!box || box.dataset.id !== id || id !== state.currentSessionId) return;
+  const frame = previews.get(id);
+  box.hidden = !frame;
+  box.textContent = frame ? ['生成中 · 尚未发送', frame.text,
+    frame.toolCount ? '正在生成工具调用 × ' + frame.toolCount : ''].filter(Boolean).join('\n') : '';
+}
+
 function connectSSE() {
   const es = new EventSource('/api/events');
+  es.addEventListener('generation', ev => {
+    const frame = JSON.parse(ev.data);
+    if (frame.done) previews.delete(frame.id);
+    else {
+      if (previews.size >= 32) previews.delete(previews.keys().next().value);
+      previews.set(frame.id, frame);
+    }
+    paintGeneration(frame.id);
+  });
   let receivedHello = false;
   es.addEventListener('hello', () => {
     if (receivedHello) {
       // 断线期间可能错过了最终态或撤销的会话。丢弃旧 patch 并重新取完整快照。
+      previews.clear();
       pendingSessionDetail.clear();
       loadSessions({ quiet: true, refreshSelection: true });
     }
@@ -542,6 +562,7 @@ function renderSessionDetail(s) {
       </div>
     </div>`);
 
+  if (s.status === 'running') html.push(`<div class="hint" id="generation-preview" data-id="${esc(s.id)}" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></div>`);
   const jsonMode = state.sessionJsonMode === s.id;
   if (jsonMode) {
     // JSON 模式：原模原样展示输入给模型的内容 + 模型返回的原始内容
@@ -682,6 +703,7 @@ function renderSessionDetail(s) {
   const openStates = new Map();
   detail.querySelectorAll('details.collapsible').forEach((d, i) => openStates.set(i, d.open));
   detail.innerHTML = html.join('');
+  paintGeneration(s.id);
   detail.querySelectorAll('details.collapsible').forEach((d, i) => { if (openStates.has(i)) d.open = openStates.get(i); });
   // 切换会话（首次渲染）时详情整体淡入；轮询/SSE 的原地刷新不播，避免运行中闪烁
   if (firstRender) uiEnter(detail);

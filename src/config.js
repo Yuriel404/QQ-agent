@@ -61,6 +61,7 @@ export const DEFAULT_CONFIG = {
     video: false,
     temperature: 0.8,
     maxRounds: 12,                          // 单次运行的最多工具轮数
+    stream: false,
     timeoutMs: 180000,
     // 思考强度（实际落成各厂商参数由 src/thinking.js 内置方言表负责）：
     //   thinkingEffort off/low/medium/high/xhigh/max —— off=能思考的模型也明确关闭，
@@ -508,7 +509,6 @@ export function migrateLegacySkills(parsed) {
 /**
  * 剔除**废弃字段**（磁盘/回传 patch 都可能带着的历史残留）。
  * 这些字段已无任何读点，留着只会冒充"生效配置"继续漂移：
- *   · api.stream          —— llm.js 请求体硬编码 stream:false（无 UI、无读点）
  *   · api.priceRemoteUrl  —— 远程价格表地址由 FIXED_PRICE_REMOTE_URL 固定
  *   · budget（容器整体）  —— 预算保险丝功能已移除，容器本身也无读点
  *   · store.peakSchedule.valley.start/end —— "高峰外=低谷"语义下无人读
@@ -524,7 +524,6 @@ const OBSOLETE_PATHS = [
   ['personaByChat'],
   ['personaUnified'],
   ['customPersonas'],
-  ['api', 'stream'],
   ['api', 'priceRemoteUrl'],
   ['budget'],
   ['providersImported'],

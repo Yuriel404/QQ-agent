@@ -1,3 +1,4 @@
+import { readCompletion } from './kernel/llm-stream.js';
 // OpenAI 兼容 Chat Completions 客户端（非流式）。
 // 支持工具调用、usage 统计、可自选模型 —— 这是与 DSH 解耦后的"大脑"接口。
 import { getConfig } from './config.js';
@@ -226,7 +227,7 @@ export async function chatCompletionWithRetry(args, retries = 2) {
  *    否则会出现"Skill 悄悄多打一次 API"这种既难发现又烧钱的问题。
  *    所以 Skill 只能给函数（改 body / 给建议），重试动作由本函数执行。
  */
-export async function chatCompletion({ messages, tools = null, toolChoice = 'auto', temperature = null, signal = null, overrides = null, skillContext = null, maxTokens = 0 }) {
+export async function chatCompletion({ messages, tools = null, toolChoice = 'auto', temperature = null, signal = null, overrides = null, skillContext = null, maxTokens = 0, onDelta = null }) {
   const baseApi = overrides || effectiveApi();
   let api = baseApi;
   let poolAccountId = '';
@@ -267,7 +268,8 @@ export async function chatCompletion({ messages, tools = null, toolChoice = 'aut
     const body = {
       model: api.model,
       messages,
-      stream: false
+      stream: Boolean(onDelta),
+      ...(onDelta ? { stream_options: { include_usage: true } } : {})
     };
     if (tools && tools.length > 0) {
       body.tools = tools;
@@ -342,6 +344,9 @@ export async function chatCompletion({ messages, tools = null, toolChoice = 'aut
         body: JSON.stringify(body),
         signal: controller.signal
       });
+      if (res.ok && /text\/event-stream/i.test(res.headers.get('content-type') || '')) {
+        return { ok: true, status: res.status, data: await readCompletion(res.body, onDelta || (() => {})) };
+      }
       const text = await res.text().catch(() => '');
       return { ok: res.ok, status: res.status, text, contentType: res.headers.get('content-type') || '' };
     } catch (error) {
@@ -366,10 +371,23 @@ export async function chatCompletion({ messages, tools = null, toolChoice = 'aut
     const baseBody = buildBaseBody();
     if (temp !== null && temp !== undefined && Number.isFinite(Number(temp))) baseBody.temperature = Number(temp);
     const transformed = await applyRequestTransforms(baseBody);
-    const body = transformed.body;
+    const body = { ...transformed.body };
     const removedTemperature = transformed.removedTemperature;
     sentMessages = body.messages;
     res = await post(body);
+    // 只对网关显式拒绝的参数降级，截断、超时和媒体错误不能触发这条重试。
+    const refused = () => body.stream && [400, 415, 422, 501].includes(res.status);
+    if (refused() && body.stream_options && /stream_options|include_usage/i.test(res.text)) {
+      delete body.stream_options;
+      degradeNote = '网关不支持流式用量参数';
+      res = await post(body);
+    }
+    if (refused() && /\bstream(?:ing)?\b|流式/i.test(res.text)) {
+      body.stream = false;
+      delete body.stream_options;
+      degradeNote = '网关拒绝流式输出，已回退到普通响应';
+      res = await post(body);
+    }
 
     // ── 参数被网关拒绝时的一次性降级重试 ──
     // 场景：Skill 加上了 thinking/reasoning 参数，但该网关/模型不认（400/422）。
@@ -413,7 +431,7 @@ export async function chatCompletion({ messages, tools = null, toolChoice = 'aut
   const rawText = res.text;
   let data;
   try {
-    data = JSON.parse(rawText);
+    data = res.data ?? JSON.parse(rawText);
   } catch (parseErr) {
     // 坏响应（HTML 错误页/空体/截断）是典型坏端点信号，同样回报账号池
     if (poolAccountId) {

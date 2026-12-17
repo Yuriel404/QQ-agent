@@ -263,7 +263,15 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     // abortSignal：会话级中止时在途请求立即断开 —— isRetryableError 把
     // "中止"判为不可重试，chatCompletionWithRetry 不再打下一发，直接上抛。
     if (dueReminders && !runtime.checkReminderDelivery(session)) return;
-    const response = await chatCompletionWithRetry({ messages, tools: openAiTools, skillContext, signal: abortSignal });
+    let response;
+    const onDelta = cfg.api.stream ? ({ text, toolCount }) => {
+      runtime.emit('generation', { id: session.id, text, toolCount });
+    } : null;
+    try {
+      response = await chatCompletionWithRetry({ messages, tools: openAiTools, skillContext, signal: abortSignal, onDelta });
+    } finally {
+      if (onDelta) runtime.emit('generation', { id: session.id, done: true });
+    }
     if (dueReminders && !runtime.checkReminderDelivery(session, true)) return;
     // 后续工具轮次复用网关已接受的首帧或文字提示，避免把被拒的原图再次送入同一会话。
     if (response._acceptedMessages) messages = response._acceptedMessages;

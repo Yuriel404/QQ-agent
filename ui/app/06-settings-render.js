@@ -591,6 +591,7 @@ return `
         <div class="field"><label>温度</label><input type="number" id="sc-temperature" step="0.1" min="0" max="2" value="${esc(c.api?.temperature ?? 0.8)}" /></div>
         <div class="field"><label>单次运行最大工具轮数</label><input type="number" id="sc-maxrounds" min="1" max="40" value="${esc(c.api?.maxRounds ?? 12)}" /></div>
       </div>
+        <label class="checkbox-row"><input type="checkbox" id="sc-stream" ${c.api?.stream ? 'checked' : ''} /> 流式输出（会话页实时预览，QQ 仍整条发送）</label>
       <div class="field"><label>思考强度</label>
         <select id="sc-thinking-effort">
           ${[
