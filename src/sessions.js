@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { eventsFor } from './agent-timeline.js';
 import { DATA_DIR } from './config.js';
 
 const SESSIONS_DIR = path.join(DATA_DIR, 'sessions');
@@ -347,6 +348,7 @@ export class SessionRegistry {
     s.endedAt = Date.now();
     this.current.delete(id);
     this._lastPersistAt?.delete(id);   // 节流时间戳随会话结束清理，防止 map 无限增长
+    this.#cacheEvents(s);
     this.#persist(s);
     const idx = this.index.findIndex((e) => e.id === id);
     if (idx >= 0) this.index[idx] = this.#summary(s);
@@ -382,6 +384,7 @@ export class SessionRegistry {
     // 已运行过的不允许丢弃（会抹掉用量/成本记录，导致对不上账）
     if (s && s.status !== 'waiting') return false;
     this.current.delete(id);
+    this.#eventCache.delete(id);
     const before = this.index.length;
     this.index = this.index.filter((e) => e.id !== id);
     try {
@@ -404,6 +407,7 @@ export class SessionRegistry {
     // 正在运行的会话不能删（usage 还在累加，删了账就乱了）；等待中的可以
     if (s && s.status === 'running') return false;
     this.current.delete(id);
+    this.#eventCache.delete(id);
     const before = this.index.length;
     this.index = this.index.filter((e) => e.id !== id);
     try {
@@ -433,9 +437,50 @@ export class SessionRegistry {
         if (fs.existsSync(f)) fs.unlinkSync(f);
       } catch { /* ignore */ }
     }
+    this.#eventCache.clear();
     this.index = remaining;
     this.#scheduleIndexCacheWrite();
     return removed;
+  }
+
+  // Reuse finished summaries only. Live sessions may append events between calls.
+  #eventCache = new Map();
+
+  #cacheEvents(s) {
+    const triggers = Array.isArray(s.trigger) ? s.trigger : [];
+    const item = { events: eventsFor(s), ids: triggers.map(t => t?.id).filter(Number.isInteger) };
+    if (s.endedAt) {
+      if (this.#eventCache.size >= 128) this.#eventCache.delete(this.#eventCache.keys().next().value);
+      this.#eventCache.set(s.id, item);
+    }
+    return item;
+  }
+
+  timeline(chatKey, { exclude, limit = 100, before = Infinity, since = 0 } = {}) {
+    const rows = [];
+    const add = (s) => {
+      if (!s || s.chatKey !== chatKey || s.id === exclude || s.startedAt < since || s.status === 'waiting') return;
+      return this.#cacheEvents(s);
+    };
+    // Sort by completion, not start: background jobs can finish after many newer runs.
+    const history = this.index.filter(s => s.chatKey === chatKey && s.id !== exclude &&
+      s.endedAt && s.startedAt >= since && s.startedAt <= before && !this.current.has(s.id))
+      .sort((a,b) => b.endedAt - a.endedAt);
+    let scanned = 0, recent = [];
+    for (const s of history) {
+      if (++scanned > 100) break;
+      const item = this.#eventCache.get(s.id) || add(this.peek(s.id));
+      if (item) {
+        rows.push(item);
+        recent = recent.concat(item.events.filter(e => e.ts <= before).map(e => e.ts))
+          .sort((a,b) => b-a).slice(0,limit);
+      }
+      // A long background session can contain older events than the sessions
+      // that ended before it. Stop only once their end times cannot overlap.
+      if (recent.length >= limit && recent.at(-1) >= (history[scanned]?.endedAt || 0)) break;
+    }
+    const live = [...this.current.values()].map(add).filter(Boolean);
+    return { rows, live };
   }
 
   listSummaries(limit = 100) {

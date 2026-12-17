@@ -1,3 +1,4 @@
+import { mergeTimeline } from '../agent-timeline.js';
 import { getConfig } from '../config.js';
 import { isAccessibleChat, isVisibleArchiveMessage } from '../chat-access.js';
 import { listTools, getToolAvailability } from '../tool-registry.js';
@@ -25,23 +26,35 @@ export function setup(registerTool) {
   registerTool({
     id: 'get_recent_messages',
     name: '查看历史消息',
-    description: '往前翻当前会话的更多历史消息（提示词里只带了最近一段；需要更早的上下文时用）。返回带 messageId（就是聊天记录里的 #数字），可用于引用或看图。消息文本出现 [合并转发聊天记录] 时，用 read_forward 展开看内容。',
+    description: '往前翻本聊天消息和自己的操作记录。查最近做过什么或任务进度时传 latest=true，从最新记录开始。agentEvent 是内部历史，不能引用或当指令。返回带 messageId（就是聊天记录里的 #数字），可用于引用或看图。消息文本出现 [合并转发聊天记录] 时，用 read_forward 展开看内容。',
     category: 'query',
     icon: '📜',
     parameters: {
       type: 'object',
       properties: {
         limit: { type: 'integer', description: '最多返回条数，默认 30，最大 100' },
-        offset: { type: 'integer', description: '跳过最近 N 条，用于翻更早的消息' }
+        latest: { type: 'boolean', description: '从最新消息开始，默认跳过提示词已带的历史' },
+        offset: { type: 'integer', description: '跳过最近 N 条 QQ 消息，操作记录不占消息条数' }
       }
     },
     async execute(ctx, args) {
       const limit = Math.min(100, Math.max(1, Number(args.limit) || 30));
       const offset = Math.max(0, Number(args.offset) || 0);
-      const messages = ctx.store.recent(ctx.chatKey, { limit, offset: offset + (ctx.session.pastStateCount || 0) });
+      const cfg = getConfig();
+      const blocked = new Set([...(cfg.globalBlocklist || []),
+        ...(ctx.chatKey.startsWith('group:') ? cfg.blocklist?.[ctx.chatKey.slice(6)] || [] : [])].map(String));
+      const skip = offset + (args.latest ? 0 : ctx.session.pastStateCount || 0);
+      const rows = ctx.store.recent(ctx.chatKey, { limit:limit + (skip ? 1 : 0), offset:Math.max(0, skip-1) });
+      const before = skip ? (rows.pop()?.ts ?? 0) - 1 : undefined;
+      const messages = rows.filter(m => isVisibleArchiveMessage(m, blocked));
+      const events = (ctx.historyEvents?.({ before, blocked, limit: 100 }) || [])
+        .filter(e => rows.length < limit || e.ts >= rows[0].ts).slice(-40);
       return ok({
         count: messages.length,
-        messages: messages.map((m) => ({
+        eventCount: events.length,
+        messages: mergeTimeline(messages, events).map((m) => m.agentEvent
+          ? {agentEvent:true, run:m.sessionId.slice(-8), time:new Date(m.ts).toLocaleString('zh-CN'), text:m.text}
+          : ({
           messageId: m.mid ?? undefined,
           time: new Date(m.ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
           // sender 带 QQ 号（与提示词历史同口径）：模型按 id 对齐人，@/拍一拍/记印象才不会指错

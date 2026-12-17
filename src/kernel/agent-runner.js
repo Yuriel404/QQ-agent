@@ -1,7 +1,8 @@
+import { action, outcome, record } from '../agent-timeline.js';
 import { mcpTools } from './mcp.js';
 import { getConfig } from '../config.js';
 import { vendorOfConfig } from '../model-prices.js';
-import { buildSystemPrompt, buildUserPrompt } from '../prompt.js';
+import { buildSystemPrompt, buildUserPrompt, timelineSince } from '../prompt.js';
 import { chatCompletionWithRetry, addUsage, isRetryableError, resolveApiKey } from '../llm.js';
 import { toOpenAiTools, executeTool } from '../tools.js';
 import { canUseImageTools } from '../vision-scan.js';
@@ -68,6 +69,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
   // abortSession 中止会话时直接 abort —— 在途请求立刻断开（不用等 180 秒
   // 超时），这是"中止按钮停不住"的根治。运行结束必须清理（见 finally），
   // 否则 Map 随会话数无限增长。
+  record(session, 'start', dueReminders ? '定时提醒到期' : proactive ? '主动唤醒' : '收到消息，开始处理');
   const abortController = new AbortController();
   runtime.sessionAbortControllers.set(session.id, abortController);
   const abortSignal = abortController.signal;
@@ -119,6 +121,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     chatKey, kind, chatId, chatName,
     triggerEntries,
     store: runtime.store,
+    sessions: runtime.sessions,
     memory: runtime.memory,
     stickerEntries,
     selfId: runtime.onebot.selfId,
@@ -220,6 +223,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     botName: selfNickname,
     onebot: runtime.onebot,
     store: runtime.store,
+    historyEvents: options => runtime.store.timeline(chatKey, runtime.sessions, { ...options, exclude: session.id }),
     memory: runtime.memory,
     stickers: runtime.stickers,
     sender: runtime.sender,
@@ -252,6 +256,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       });
       return;
     }
+    record(session, 'model', '模型请求，第 ' + (round + 1) + ' 轮');
     markActivity('正在思考…');
     // ── 剩余轮次提醒：防止"工具轮次耗尽导致想说的话发不出去"──
     // 进入最后 3 轮且还一条消息都没发时，往对话里注入一条系统提醒，
@@ -402,6 +407,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     }
 
     const toolResults = [];
+    let backgroundSince, backgroundMessageId;
     const imageUserMessages = [];
     // 流式响应结束后，把 assistant 条目的 tool_calls 也同步到会话消息流（一次）
     const liveTool = runtime.sessions.current.get(session.id);
@@ -416,6 +422,9 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       const argsRaw = call?.function?.arguments ?? '{}';
       if (name === 'web_search' || name === 'web_fetch') webSearchCount += 1;
       session.webSearchCount = webSearchCount;
+      const sandbox = toolDefs.find(t => t.id === name && t.sandbox);
+      const label = action(name, safeParse(argsRaw), !!sandbox);
+      record(session, 'call', '调用 ' + label);
       markActivity(`正在调用 ${name}…`);
       // ── 工具执行前后钩子 ──
       // before-tool 可以**否决**一次调用（返回 {block:true, reason}）——
@@ -431,10 +440,15 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
         skillManager.recordError('before-tool', error);
       }
       const execute = () => executeTool(toolDefs, ctx, name, argsRaw);
-      const sandbox = toolDefs.find(t => t.id === name && t.sandbox);
+      if (sandbox && !blocked && !backgroundSince) {
+        backgroundSince = Date.now();
+        // OneBot timestamps have only second precision. Use the archive cursor
+        // so a message received in this same second isn't lost on resume.
+        backgroundMessageId = runtime.store.recent(chatKey, { limit:1 })[0]?.id ?? 0;
+      }
       const result = blocked
         ? { content: `错误：${blocked.reason || '该工具调用被 Skill 拒绝'}`, isError: true }
-        : sandbox ? await runtime.runSandbox(session, abortSignal, execute, markActivity)
+        : sandbox ? await runtime.runSandbox(session, abortSignal, execute, markActivity, label)
           : await execute();
       if (sandbox && !blocked && !sandbox.authorized()) {
         runtime.sessionAbortMarks.add(session.id);
@@ -463,6 +477,8 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       } else {
         contentStr = String(result.content);
       }
+      const mediaNote = media.length ? ' · ' + media.length + ' 个媒体输入' : '';
+      record(session, 'result', label + ' · ' + outcome(name, contentStr, result, !!sandbox) + mediaNote);
       toolResults.push({ role: 'tool', tool_call_id: call.id, name, content: contentStr, isError: !!result.isError });
       session.messages.push({ toolCall: { name, args: safeParse(argsRaw), result: contentStr.slice(0, 2000), isError: !!result.isError || !!result.partialFailure, partialFailure: !!result.partialFailure } });
       if (media.length) {
@@ -546,6 +562,10 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     messages.push(...toolResults.map(({ role, tool_call_id, name, content }) => ({ role, tool_call_id, content, name })));
     // 媒体消息跟随在全部 tool 结果之后（OpenAI 校验要求每个 tool_call 都有对应 tool 消息）
     messages.push(...imageUserMessages);
+    if (backgroundSince && !runtime.isLatestRun(chatKey, seq)) {
+      const update = timelineSince(runtime, session, backgroundSince, backgroundMessageId);
+      if (update) messages.push({ role: 'user', content: update });
+    }
     // 给 UI 的简化消息流（跳过纯 tool 结果的重复展示）
   }
 

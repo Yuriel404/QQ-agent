@@ -1029,7 +1029,9 @@ export function createRoutes(deps) {
           id: m.id, mid: m.mid, ts: m.ts, senderId: m.senderId, senderName: m.senderName,
           text: m.text, self: m.self, read: m.read, reply: m.reply, media: m.media || []
         }));
-        return json(res, 200, { chatKey, messages });
+        const events = url.searchParams.get('timeline') === '1'
+          ? store.timeline(chatKey, sessions, { limit: Math.min(limit, 1000) }) : undefined;
+        return json(res, 200, { chatKey, messages, events });
       }
     },
 

@@ -58,11 +58,19 @@ try {
   push('新问题',8002);
   const next = await ctx.waitSessionDone('新问题');
   assert.notEqual(next.id,original);
+  assert.match(next.userPrompt,/沙盒后台执行中.*mcp_box_exec/);
+  assert.doesNotMatch(next.userPrompt,/unique-output/);
   assert.equal(ctx.onebotHttp.state.sends.length,1);
   o.activeTopics.set(key,{topic:'新会话的话题',until:Date.now()+60000});
   calls[0]();
   const first = await ctx.waitSessionDone('异步计算');
   assert.equal(first.id,original);
+  assert.ok(ctx.llm.state.requests[3].messages.some(m => m.role === 'user' &&
+    m.content.includes('后台等待期间') && m.content.includes('@覆盖Bot 新问题') && m.content.includes('新问题回复')));
+  const archive = await (await ctx.consoleFetch('/api/chats/group_456/messages?timeline=1')).json();
+  assert.ok(archive.events.some(e => e.sessionId === original && e.text.includes('unique-output')));
+  assert.equal(archive.messages.filter(m => m.self).length,2);
+  assert.equal(archive.events.some(e => e.text.includes('echo test')),false);
   assert.equal(o.activeTopics.get(key)?.topic,'新会话的话题');
   o.activeTopics.delete(key);
   assert.equal(first.status,'done');
@@ -71,6 +79,8 @@ try {
 
   push('取消计算',8003);
   await waitFor(() => calls.length === 2,9000,'第二次沙盒开始');
+  assert.match(ctx.llm.state.requests[5].messages[1].content,/unique-output/);
+  assert.doesNotMatch(ctx.llm.state.requests[5].messages[1].content,/沙盒后台执行中/);
   push('前台任务',8004);
   await waitFor(() => ctx.llm.state.requests.length === 7,9000,'前台响应中');
   const fg = o.activeRuns.get(key);

@@ -9,6 +9,7 @@
 // 每个聊天最多一个前台会话。沙盒等待期间释放前台名额，结果按原会话续接。
 // 不同会话之间并行，受 maxConcurrentRuns 全局限流。
 import { getConfig, storeConfigForChat } from './config.js';
+import { record } from './agent-timeline.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isAccessibleChat } from './chat-access.js';
 import { randInt } from './util.js';
@@ -660,7 +661,7 @@ export class Orchestrator {
   }
 
   // 保留原会话的工具调用栈，只借出前台执行名额。等待期间同一聊天可开启新会话。
-  async #runSandbox(session, signal, execute, markActivity) {
+  async #runSandbox(session, signal, execute, markActivity, label) {
     const { chatKey, id } = session;
     signal.throwIfAborted();
     // 等待模型或工具钩子期间可能已暂停，此时不能再启动远端脚本。
@@ -677,11 +678,13 @@ export class Orchestrator {
     this.activeRuns.delete(chatKey);
     this.runningChats.delete(chatKey);
     try {
+      record(session, 'background', '沙盒后台执行中，请勿重复执行 · ' + label);
       markActivity('沙盒后台执行中…');
       this.emit('chat-update', chatKey);
       this.#scheduleUnread(chatKey);
       const result = await execute();
       signal.throwIfAborted();
+      record(session, 'ready', '已收到沙盒结果，等待继续 · ' + label);
       markActivity('已收到沙盒结果，等待继续…');
       const deadline = Date.now() + 180000;
       const occupied = () => this.runningChats.has(chatKey) || this.pendingWake.has(chatKey) ||
@@ -724,6 +727,7 @@ export class Orchestrator {
    */
   #resetSessionForRetry(session) {
     const live = this.sessions.current.get(session.id) || session;
+    record(live, 'retry', '上次处理失败，正在重试');
     delete live.sandboxStarted;
     live.messages = [];
     live.sent = [];

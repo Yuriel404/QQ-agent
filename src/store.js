@@ -223,6 +223,30 @@ export class ChatStore {
     return result;
   }
 
+  // Resolve trigger visibility against today's archive, including deletions and recalls.
+  timeline(chatKey, sessions, { blocked = new Set(), limit = 100, before = Infinity, exclude } = {}) {
+    if (!sessions?.timeline) return [];
+    const archive = new ChatArchive(chatKey);
+    const since = archive.meta.timelineSince || 0;
+    const { rows, live } = sessions.timeline(chatKey, { exclude, limit, before, since });
+    const wanted = new Set([...rows,...live].flatMap(r => r.ids));
+    const visible = new Set();
+    const ids = [...wanted].sort((a,b) => a-b);
+    let i = 0;
+    for (const page of archive.pages) {
+      while (i < ids.length && ids[i] < page.firstId) i++;
+      if (i === ids.length) break;
+      if (ids[i] > page.lastId) continue;
+      for (const m of archive.read(page)) {
+        if (wanted.has(m.id) && isVisibleArchiveMessage(m, blocked)) visible.add(m.id);
+      }
+    }
+    const collect = list => list.filter(row => row.ids.every(id => visible.has(id)))
+      .flatMap(row => row.events).filter(e => e.ts >= since && e.ts <= before)
+      .sort((a,b) => a.ts - b.ts);
+    return [...collect(rows).slice(-limit), ...collect(live)].sort((a,b) => a.ts - b.ts);
+  }
+
   recent(chatKey, { limit = 80, offset = 0, includeSelf = true } = {}) {
     const archive = new ChatArchive(chatKey);
     let skip = Math.ceil(Math.max(0, Number(offset) || 0));
@@ -368,6 +392,8 @@ export class ChatStore {
   clearChat(chatKey) {
     const archive = new ChatArchive(chatKey);
     const removed = archive.meta.total;
+    archive.begin();
+    archive.meta.timelineSince = Date.now() + 1;
     while (archive.pages.length) archive.replace(archive.pages.length - 1, []);
     archive.commit();
     return removed;
