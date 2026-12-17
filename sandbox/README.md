@@ -45,7 +45,7 @@ sh setup.sh 10.0.0.20
 | `~/qq-sandbox/.env` | 远端服务配置。只复制其中的 `QQ_AGENT_MCP_SANDBOX=…` 一行到云端部署目录的 .env |
 | `~/qq-sandbox/sandbox.pem` | 公钥证书。通过已验证的 SSH 连接复制到云端的 qq-agent/config/ |
 | `~/qq-sandbox/sandbox.key` | TLS 私钥。仅保留在远端，切勿上传、提交或发给模型 |
-| `server.py`、`qq-sandbox.service` | 远端 MCP 服务及 systemd 用户单元 |
+| `server.py`、`zipline_upload.py`、`qq-sandbox.service` | 远端 MCP 服务及 systemd 用户单元 |
 
 ```bash
 mkdir -p ~/.config/systemd/user
@@ -112,10 +112,27 @@ services:
 | url | 证书中的 IPv4、端口和 /mcp 路径。跨主机用 HTTPS，不能把远端地址写成容器自己的 127.0.0.1 |
 | tokenEnv | Agent 容器内的环境变量名称。实际令牌为 64 位小写十六进制，勿在 JSON 内填入明文 |
 | caFile | 证书文件名，相对于 mcp.json 所在目录。当前自签证书部署需要 sandbox.pem |
-| tools | 允许的工具，支持 exec 和 reset。需要禁止容器重置时仅保留 exec，脚本仍能修改文件 |
+| tools | 允许的工具，支持 exec、reset 和可选的 zipline_upload（见下文）。需要禁止容器重置时仅保留 exec，脚本仍能修改文件 |
 | chats | allowed 沿用机器人会话准入，包括空名单放行设置。也可限制为下方的会话列表。两个条件均需满足 |
 | timeoutMs | 可选，覆盖云端环境变量。建议省略，默认 630000 毫秒 |
 | enabled | 可选，设为 false 停用该服务，不会删除数据卷 |
+
+### 可选功能：用 Zipline 交付沙盒文件
+
+1. 在远端将同版本的 server.py 和 zipline_upload.py 放在服务目录。编辑 systemd 使用的 .env（权限 600），保留原有配置，追加下面三项后重启服务。地址填 HTTPS 站点根地址，服务调用 [POST /api/upload](https://zipline.diced.sh/docs/api/api/upload/post)。使用有配额的独立普通账号，填 [Zipline 用户令牌](https://zipline.diced.sh/docs/api/authentication) 原文，不加 Bearer。不要把令牌放进 QQ、Skill、工作容器或云端 MCP 配置。
+
+```dotenv
+ZIPLINE_URL=https://files.example.org
+ZIPLINE_TOKEN=替换为专用账号令牌
+ZIPLINE_MAX_MB=16
+```
+
+2. 更新云端 QQ Agent 主程序并将源码的 skills/zipline 整个目录复制到挂载的 /app/skills 下。在 config/mcp.json 现有 sandbox 服务的 tools 里追加 `zipline_upload`，保留原有 id、令牌和 chats。不要给同一聊天授权多个上传服务，否则工具会隐藏。重建 Agent 容器，在 Web UI 检查 MCP 连接，并确认“沙盒文件分享”已开启。
+3. 对 Agent 说“在沙盒生成一份 hello.txt，写入 hello，发我下载链接”。模型通过 zipline__upload 提交一个路径，沙盒服务从当前聊天的 /work 读取文件并上传。宿主服务需可访问 Zipline，工作容器可以断网。返回链接会进入聊天和会话记录，任何能看到链接的人都可能下载。同群共享工作区和上传权限，建议先限于可信聊天。
+
+仅支持非空普通文件，禁止隐藏路径、软链接及目录。多个文件先打包。默认 16 MiB，范围 1 到 64 MiB，另受服务端和反代限制。上传由远端服务在内存中缓冲，不占用模型上下文。结果未知时先查 Zipline 后台，避免重复上传。两项地址和令牌均不设置时关闭此功能。调试可运行 node test/zipline.mjs 和 python -B test/zipline.py（后者需要 Docker 和预装的 SANDBOX_IMAGE，模拟 HTTPS 上传）。
+
+### 聊天授权
 
 首次试用建议将 `"chats": "allowed"` 换成 `"chats": ["private:123456", "group:654321"]`，将数字替换成自己的测试账号和群号。授权单位是一个聊天，群内成员共享权限。配置文件支持最多 8 个服务，所有启用服务合计最多 32 个工具。
 
@@ -217,7 +234,7 @@ QQ 群聊或私聊 → LLBot → QQ Agent → 模型选择工具
 
 **联网和资源限制**
 
-修改远端 systemd 服务的 `EnvironmentFile` 指向的 .env。已有部署只需替换 server.py，保留令牌、镜像和证书，不要重新运行 setup.sh。以下为默认值，容量单位为 MiB。
+修改远端 systemd 服务的 `EnvironmentFile` 指向的 .env。已有部署需同时替换 server.py 和 zipline_upload.py，保留令牌、镜像和证书，不要重新运行 setup.sh。以下为默认值，容量单位为 MiB。
 
 ```dotenv
 SANDBOX_NETWORK=none

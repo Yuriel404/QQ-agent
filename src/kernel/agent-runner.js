@@ -113,9 +113,9 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
     skillManager.recordError('before-context', error);
   }
 
-  const external = toolsCfg.enabled === false ? [] : await mcpTools(chatKey, abortSignal);
+  const external = toolsCfg.enabled === false ? [] : await mcpTools(chatKey, abortSignal, runtime.toolDefs);
   const sandboxTools = external.filter(def => def.sandbox &&
-    !runtime.toolDefs.some(t => t.id === def.id || t.name === def.id)).map(def => def.id);
+    !runtime.toolDefs.some(t => !t.sandboxMethod && (t.id === def.id || t.name === def.id))).map(def => def.id);
   const systemPrompt = buildSystemPrompt({ skillContext, sandboxTools });
   let userPrompt = buildUserPrompt({
     chatKey, kind, chatId, chatName,
@@ -202,7 +202,7 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       runtimeContext: skillContext
     });
     availability.set(d.id, st);
-    return st.enabled;
+    return st.enabled && !d.sandboxMethod;
   });
   // 排障面板：本次因为什么原因少了哪些工具
   const excluded = [...availability.entries()]

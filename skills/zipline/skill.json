@@ -1,0 +1,9 @@
+{
+  "id": "zipline",
+  "name": "沙盒文件分享",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "category": "utility",
+  "enabledByDefault": true,
+  "description": "通过已授权的沙盒上传当前聊天的工作文件到自建 Zipline，返回分享链接。"
+}

@@ -12,6 +12,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from zipline_upload import Zipline, relative_path
+
+ZIPLINE = Zipline()
 IMAGE = os.environ.get("SANDBOX_IMAGE", "python:3.13-slim-bookworm")
 NETWORK = os.environ.get("SANDBOX_NETWORK", "none")
 if NETWORK != "none" and (NETWORK in ("host", "bridge", "default") or
@@ -56,6 +59,15 @@ TOOLS = [
     {"name": "reset", "description": "停止当前聊天的容器并清空 /tmp，保留 /work 中的所有文件。下次执行时重新启动。",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}}},
 ]
+
+
+if ZIPLINE.enabled:
+    TOOLS.append({
+        "name": "zipline_upload",
+        "description": f"上传当前工作区文件到 Zipline，最大 {ZIPLINE.mb} MiB。",
+        "inputSchema": {"type": "object", "additionalProperties": False,
+                        "properties": {"path": {"type": "string"}}, "required": ["path"]},
+    })
 
 
 def docker(*args):
@@ -192,9 +204,15 @@ class Workspaces:
         return cid
 
     def call(self, key, name, args):
-        if not isinstance(args, dict) or name not in ("exec", "reset"):
+        if not isinstance(args, dict) or name not in ("exec", "reset", "zipline_upload"):
             return "invalid"
-        if name == "reset":
+        if name == "zipline_upload":
+            if not ZIPLINE.enabled or set(args) != {"path"}:
+                return "invalid"
+            path = relative_path(args["path"])
+            if not path:
+                return "file_error"
+        elif name == "reset":
             if args:
                 return "invalid"
         else:
@@ -224,6 +242,11 @@ class Workspaces:
                     self.drop(key)
             created = key not in self.items
             cid = self.create(key) if created else self.items[key][0]
+            if name == "zipline_upload":
+                result = ZIPLINE.upload(cid, path)
+                with self.lock:
+                    self.items[key] = (cid, time.monotonic(), self.items[key][2])
+                return result
             try:
                 result = run_script(cid, script, seconds)
             except Exception:

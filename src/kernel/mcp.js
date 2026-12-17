@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isAccessibleChat } from '../chat-access.js';
 import { ROOT, getConfig } from '../config.js';
+import { getToolAvailability } from '../tool-registry.js';
 import { eventData } from './event-data.js';
 
 const version = '2025-06-18';
@@ -20,7 +21,7 @@ export function serversFrom(raw) {
     const sandbox = s.kind === 'sandbox';
     if (s.kind != null && !sandbox) throw Error('未知 MCP 服务类型');
     if (sandbox && (!s.tokenEnv || (url.protocol !== 'https:' && !['127.0.0.1','[::1]'].includes(url.hostname)) ||
-        !Array.isArray(s.tools) || !s.tools.every(name => ['exec','reset'].includes(name)))) {
+        !Array.isArray(s.tools) || !s.tools.every(name => ['exec','reset','zipline_upload'].includes(name)))) {
       throw Error('沙盒需要 HTTPS、专用令牌和明确授权的工具');
     }
     if (s.caFile != null && (!sandbox || typeof s.caFile !== 'string' || !/^[a-zA-Z0-9_-]+\.pem$/.test(s.caFile))) {
@@ -177,6 +178,9 @@ export async function invoke(server, name, args, signal, chatKey) {
     if (result.isError && server.sandbox) {
       const code = result.content?.[0]?.text;
       const hints = { busy:'沙盒正忙，请稍后再试', full:'沙盒已达同时运行的容器上限，请稍后再试',
+        file_error:'请选择 /work 内可读的非空普通文件，不支持隐藏路径和软链接',
+        too_large:'文件超过 Zipline 上传大小限制', upload_unknown:'上传结果未知，请检查 Zipline，勿自动重试',
+        upload_denied:'Zipline 拒绝上传，请检查令牌和配额', upload_failed:'Zipline 上传失败，请检查服务配置',
         invalid:'沙盒参数无效', unavailable:'沙盒容器不可用，请检查远端日志' };
       return { isError: true, content: Object.hasOwn(hints, code) ? hints[code] : '沙盒执行失败' };
     }
@@ -218,7 +222,7 @@ export async function inspectMcp() {
   }));
 }
 
-export async function mcpTools(chatKey, signal) {
+export async function mcpTools(chatKey, signal, skillDefs = []) {
   if (!isAccessibleChat(chatKey, getConfig()) || getConfig().tools?.enabled === false) return [];
   let servers;
   try { servers = config(); } catch (e) { console.warn(e.message); return []; }
@@ -231,21 +235,43 @@ export async function mcpTools(chatKey, signal) {
             config().some(s => JSON.stringify(s) === JSON.stringify(server));
         } catch { return false; }
       };
-      return items.map(t => ({
-        authorized,
-        sandbox: server.sandbox,
-        id: 'mcp_' + server.id + '_' + t.name, description: t.description, parameters: t.schema,
-        execute(ctx, args) {
-          if (ctx.chatKey !== chatKey || !authorized()) {
-            return { isError: true, content: 'MCP 授权已变更' };
-          }
-          return invoke(server, t.name, args, ctx.signal, chatKey);
+      // Bind upload only through an enabled Skill. Never expose a second raw MCP tool.
+      return items.map(t => {
+        if (server.sandbox && t.name === 'zipline_upload') {
+          const skill = skillDefs.find(d => d.sandboxMethod === t.name);
+          if (!skill) return null;
+          const allowed = () => authorized() && getToolAvailability(skill.id, {
+            toolsCfg: getConfig().tools, runtimeContext: { chatKey }
+          }).enabled;
+          if (!allowed()) return null;
+          return { ...skill, sandbox: true, authorized: allowed,
+            execute(ctx, args) {
+              const callSandbox = params => {
+                if (ctx.chatKey !== chatKey || !allowed()) return { isError: true, content: '上传授权已变更' };
+                return invoke(server, t.name, params, ctx.signal, chatKey);
+              };
+              return skill.execute({ ...ctx, callSandbox }, args);
+            }
+          };
         }
-      }));
+        return {
+          authorized,
+          sandbox: server.sandbox,
+          id: 'mcp_' + server.id + '_' + t.name, description: t.description, parameters: t.schema,
+          execute(ctx, args) {
+            if (ctx.chatKey !== chatKey || !authorized()) {
+              return { isError: true, content: 'MCP 授权已变更' };
+            }
+            return invoke(server, t.name, args, ctx.signal, chatKey);
+          }
+        };
+      }).filter(Boolean);
     } catch (e) {
       if (!signal?.aborted) console.warn('[MCP]', server.id, e.message);
       return [];
     }
   }));
-  return groups.flat();
+  const tools = groups.flat();
+  // Ambiguous workspace: never guess which sandbox contains the requested file.
+  return tools.filter(t => !t.sandboxMethod || tools.filter(x => x.id === t.id).length === 1);
 }
