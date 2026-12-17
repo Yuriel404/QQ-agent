@@ -85,6 +85,7 @@ def run_script(cid, script, seconds):
 class Workspaces:
     def __init__(self):
         self.items = {}
+        self.busy = set()
         self.lock = threading.Lock()
 
     def drop(self, key):
@@ -96,13 +97,24 @@ class Workspaces:
                 # Auto-remove may have already destroyed it. Keep tracking on daemon failure.
                 if docker("ps", "-aq", "--no-trunc", "--filter", "id=" + cid):
                     raise
-            del self.items[key]
+            with self.lock:
+                del self.items[key]
 
     def prune(self, all_items=False):
         with self.lock:
-            for key, (_, last) in list(self.items.items()):
-                if all_items or time.monotonic() - last > IDLE:
-                    self.drop(key)
+            keys = list(self.items)
+        for key in keys:
+            with self.lock:
+                if key in self.busy or key not in self.items:
+                    continue
+                if not all_items and time.monotonic() - self.items[key][1] <= IDLE:
+                    continue
+                self.busy.add(key)
+            try:
+                self.drop(key)
+            finally:
+                with self.lock:
+                    self.busy.remove(key)
 
     def create(self, key):
         cid = docker("run", "-d", "--rm", "--pull=never", "--init",
@@ -116,7 +128,8 @@ class Workspaces:
                      "--workdir=/work", "--entrypoint=/bin/sleep", IMAGE, "14400")
         if not re.fullmatch("[a-f0-9]{64}", cid):
             raise RuntimeError("Unexpected Docker ID")
-        self.items[key] = (cid, time.monotonic())
+        with self.lock:
+            self.items[key] = (cid, time.monotonic())
         return cid
 
     def call(self, key, name, args):
@@ -132,8 +145,16 @@ class Workspaces:
                     not script.strip() or "\0" in script or len(script.encode()) > COMMAND or
                     type(seconds) is not int or not 1 <= seconds <= 15):
                 return "invalid"
-        if not self.lock.acquire(blocking=False):
-            return "busy"
+        # Reserve capacity before docker run. Never hold the registry lock during Docker I/O.
+        with self.lock:
+            if key in self.busy:
+                return "busy"
+            if key not in self.items:
+                if name == "reset":
+                    return {"workspaceReset": True}
+                if len(self.busy | self.items.keys()) >= LIMIT:
+                    return "full"
+            self.busy.add(key)
         try:
             if name == "reset":
                 self.drop(key)
@@ -143,8 +164,6 @@ class Workspaces:
                 if time.monotonic() - last > IDLE or not docker("ps", "-q", "--filter", "id=" + cid):
                     self.drop(key)
             created = key not in self.items
-            if created and len(self.items) >= LIMIT:
-                return "full"
             cid = self.create(key) if created else self.items[key][0]
             try:
                 result = run_script(cid, script, seconds)
@@ -154,10 +173,12 @@ class Workspaces:
             if result.get("workspaceReset"):
                 self.drop(key)
             else:
-                self.items[key] = (cid, time.monotonic())
+                with self.lock:
+                    self.items[key] = (cid, time.monotonic())
             return {"newWorkspace": created, **result}
         finally:
-            self.lock.release()
+            with self.lock:
+                self.busy.remove(key)
 
 
 class SandboxServer(ThreadingHTTPServer):

@@ -6,9 +6,10 @@
 //   → 会话弃置（不留 LLM 历史）→ 发现 JSON 里有未读 → drainDelayMs 后再新开会话 → …
 //   → 直到没有未读 → 回到空闲。
 //
-// 同一会话（群/私聊）同时最多一个运行；运行期间新消息只写 JSON（未读），不叠加触发。
+// 每个聊天最多一个前台会话。沙盒等待期间释放前台名额，结果按原会话续接。
 // 不同会话之间并行，受 maxConcurrentRuns 全局限流。
 import { getConfig, storeConfigForChat } from './config.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isAccessibleChat } from './chat-access.js';
 import { randInt } from './util.js';
 import { resolveContextTier } from './prompt.js';
@@ -36,7 +37,9 @@ export class Orchestrator {
 
       store, memory, stickers, sender, sessions, onebot, reminders, videoReader,
       activeState: key => this.#activeState(key),
+      isLatestRun: (key, seq) => this.runSeq.get(key) === seq,
       chatName: id => this.#chatName(id),
+      runSandbox: (...args) => this.#runSandbox(...args),
       checkReminderDelivery: (...args) => this.#checkReminderDelivery(...args),
     };
     this.store = store;
@@ -64,6 +67,7 @@ export class Orchestrator {
     this.pendingSessions = new Map();  // chatKey -> waiting sessionId（防抖期可见的“等待中”会话）
     this.consolidating = new Set();    // 正在整理记忆的 chatKey
     this.runningChats = new Set();     // 正在运行的 chatKey
+    this.sandboxRuns = new Map(); // chatKey -> 后台等待沙盒的 sessionId
     this.activeRuns = new Map();       // chatKey -> sessionId
     this.sessionAbortMarks = new Set(); // 用户请求中止的 sessionId（abortSession 打标记，#runAgent 每轮检查）
     this.sessionAbortControllers = new Map(); // sessionId -> AbortController（中止时中断在途 LLM 请求）
@@ -344,7 +348,7 @@ export class Orchestrator {
   #finishWaiting(sessionId, status, error = '') {
     if (!sessionId) return;
     const s = this.sessions.current.get(sessionId);
-    if (!s || this.activeRuns.get(s.chatKey) === sessionId) return;
+    if (!s || this.activeRuns.get(s.chatKey) === sessionId || this.sandboxRuns.get(s.chatKey) === sessionId) return;
     if (error) s.error = error;
     this.sessions.finish(sessionId, status);
     this.emit('session-end', { sessionId, chatKey: s.chatKey, status, error: s.error || null });
@@ -595,7 +599,7 @@ export class Orchestrator {
           const canRetry = attempt < MAX_SESSION_ATTEMPTS
             && isRetryableError(error)
             && sentCount === 0
-            && !session.remindersDelivered
+            && !session.sandboxStarted && !session.remindersDelivered
             && !this.aborted && !this.sessionAbortMarks.has(session.id);
           if (!canRetry) break;
 
@@ -630,11 +634,21 @@ export class Orchestrator {
       await this.videoReader?.releaseDownloads?.(videoDownloadCache);
       this.sessionAbortMarks.delete(session.id);
       this.sessionAbortControllers.delete(session.id);
-      this.activeRuns.delete(chatKey);
-      this.runningChats.delete(chatKey);
+      if (this.activeRuns.get(chatKey) === session.id) {
+        this.activeRuns.delete(chatKey);
+        this.runningChats.delete(chatKey);
+      }
       this.emit('chat-update', chatKey);
     }
 
+    this.#scheduleUnread(chatKey);
+    if (this.runningChats.has(chatKey) || this.sandboxRuns.has(chatKey)) return;
+
+    // 记忆自动整理（后台静默，绝不阻塞/影响聊天主流程）
+    if (!this.aborted) this.#maybeConsolidateMemory(chatKey);
+  }
+
+  #scheduleUnread(chatKey) {
     // drain：运行期间来的新消息 → 再次新开会话处理（这是"确保看到所有发言"的关键）
     if (!this.aborted && !this.paused) {
       const unread = this.store.unreadCount(chatKey);
@@ -643,9 +657,58 @@ export class Orchestrator {
         this.scheduleWake(chatKey, drainDelay);
       }
     }
+  }
 
-    // 记忆自动整理（后台静默，绝不阻塞/影响聊天主流程）
-    if (!this.aborted) this.#maybeConsolidateMemory(chatKey);
+  // 保留原会话的工具调用栈，只借出前台执行名额。等待期间同一聊天可开启新会话。
+  async #runSandbox(session, signal, execute, markActivity) {
+    const { chatKey, id } = session;
+    signal.throwIfAborted();
+    // 等待模型或工具钩子期间可能已暂停，此时不能再启动远端脚本。
+    if (this.paused || this.aborted || !isAccessibleChat(chatKey, getConfig())) {
+      this.sessionAbortMarks.add(id);
+      throw Error('沙盒会话已中止');
+    }
+    if (this.activeRuns.get(chatKey) !== id) throw Error('会话已失去执行权');
+    if (this.sandboxRuns.has(chatKey) || this.sandboxRuns.size >= 8) {
+      return { isError: true, content: '沙盒正在处理其他任务，本次未执行，请勿在本轮重复调用。' };
+    }
+    session.sandboxStarted = true;
+    this.sandboxRuns.set(chatKey, id);
+    this.activeRuns.delete(chatKey);
+    this.runningChats.delete(chatKey);
+    try {
+      markActivity('沙盒后台执行中…');
+      this.emit('chat-update', chatKey);
+      this.#scheduleUnread(chatKey);
+      const result = await execute();
+      signal.throwIfAborted();
+      markActivity('已收到沙盒结果，等待继续…');
+      const deadline = Date.now() + 180000;
+      const occupied = () => this.runningChats.has(chatKey) || this.pendingWake.has(chatKey) ||
+        this.runningChats.size >= Math.max(1, Number(getConfig().maxConcurrentRuns) || 2);
+      // 禁言检查也可能异步，申请执行权之前再次确认名额。
+      for (;;) {
+        signal.throwIfAborted();
+        if (Date.now() > deadline) throw Error('沙盒结果等待恢复超时，任务不会自动重做');
+        if (occupied()) {
+          await delay(100, undefined, { signal });
+          continue;
+        }
+        const muted = chatKey.startsWith('group:') && await this.#checkSelfMuted(chatKey);
+        signal.throwIfAborted();
+        if (muted || this.aborted || this.paused || !isAccessibleChat(chatKey, getConfig())) {
+          this.sessionAbortMarks.add(id);
+          throw Error('沙盒会话已中止');
+        }
+        if (!occupied()) break;
+      }
+      this.activeRuns.set(chatKey, id);
+      this.runningChats.add(chatKey);
+      return result;
+    } finally {
+      this.sandboxRuns.delete(chatKey);
+      this.emit('chat-update', chatKey);
+    }
   }
 
   /**
@@ -661,6 +724,7 @@ export class Orchestrator {
    */
   #resetSessionForRetry(session) {
     const live = this.sessions.current.get(session.id) || session;
+    delete live.sandboxStarted;
     live.messages = [];
     live.sent = [];
     live.feedbacks = [];
@@ -797,7 +861,7 @@ export class Orchestrator {
       const meta = this.store.getChatMeta(chatKey);
       if (meta.unread > 0) continue;
       if (Date.now() - meta.lastTs < idleMs) continue;
-      if (this.runningChats.has(chatKey)) continue;
+      if (this.runningChats.has(chatKey) || this.sandboxRuns.has(chatKey)) continue;
       out.push(chatKey);
     }
     return out;
@@ -1255,6 +1319,7 @@ export class Orchestrator {
 
   setPaused(paused, reason = 'manual') {
     this.paused = !!paused;
+    if (this.paused) for (const id of this.sandboxRuns.values()) this.abortSession(id);
     this.pauseReason = this.paused ? reason : null;
     this.emit('status', { paused: this.paused, pauseReason: this.pauseReason });
   }
@@ -1295,7 +1360,7 @@ export class Orchestrator {
       }
     }
     // 运行中：打标记 + 立刻中断在途请求
-    for (const [chatKey, runId] of this.activeRuns.entries()) {
+    for (const runId of [...this.activeRuns.values(), ...this.sandboxRuns.values()]) {
       if (runId === id) {
         this.sessionAbortMarks.add(id);
         // 在途的 LLM 请求立即中断。abort 的 reason 会一路抛到 #runAgent 的
@@ -1332,6 +1397,7 @@ export class Orchestrator {
       paused: this.paused,
       pauseReason: this.pauseReason ?? null,
       running: [...this.runningChats],
+      sandboxSessions: [...this.sandboxRuns].map(([chatKey, sessionId]) => ({ chatKey, sessionId })),
       activeSessions: [...this.activeRuns.entries()].map(([chatKey, sessionId]) => ({ chatKey, sessionId })),
       consolidating: [...this.consolidating],
       onebotConnected: this.onebot.connected,

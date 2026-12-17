@@ -73,6 +73,11 @@ cat sample`});
   assert.equal((await first('reset')).workspaceReset,true);
   assert.equal((await first('exec',{script:'test ! -e sample'})).exitCode,0);
   assert.equal((await second('exec',{script:'cat other'})).output.trim(),'ok');
+  const parallel = await Promise.all([
+    first('exec',{script:'sleep 1; echo A'}),
+    second('exec',{script:'sleep 1; echo B'})
+  ]);
+  assert.deepEqual(parallel.map(r => r.output.trim()), ['A','B']);
   assert.equal((await first('exec',{script:'sleep 5',seconds:1})).error,'timeout');
   assert.equal((await second('exec',{script:'yes output'})).error,'output_limit');
   console.log('Docker sandbox: authorization, isolation, files, reset, timeout and output limit passed');

@@ -430,9 +430,16 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
       } catch (error) {
         skillManager.recordError('before-tool', error);
       }
+      const execute = () => executeTool(toolDefs, ctx, name, argsRaw);
+      const sandbox = toolDefs.find(t => t.id === name && t.sandbox);
       const result = blocked
         ? { content: `错误：${blocked.reason || '该工具调用被 Skill 拒绝'}`, isError: true }
-        : await executeTool(toolDefs, ctx, name, argsRaw);
+        : sandbox ? await runtime.runSandbox(session, abortSignal, execute, markActivity)
+          : await execute();
+      if (sandbox && !blocked && !sandbox.authorized()) {
+        runtime.sessionAbortMarks.add(session.id);
+        throw Error('沙盒授权已撤销');
+      }
       try {
         await skillManager.runHook('after-tool', {
           ...skillContext, toolName: name, argsRaw, result, session
@@ -483,7 +490,8 @@ export async function runAgent(runtime, session, { kind, chatId, chatKey, trigge
         //   · 带回 activeTopic 且本次 tier 是 1/2/3（被召唤后才可能开活跃）→ 开启活跃期
         //   · 活跃期中 finish("话题结束") → 退出活跃期（回到正常档位）
         //   · 活跃期中 finish 且没带新 topic → 话题延续，刷新到期时间
-        if (!proactive) {
+        // 沙盒恢复时可能已有更新的会话，旧上下文不能结束或改写新话题。
+        if (!proactive && (!session.sandboxStarted || runtime.isLatestRun(chatKey, seq))) {
           const cfgA = getConfig();
           const enabled = cfgA.chatActive?.enabled === true;
           const t = tierInfo?.tier;

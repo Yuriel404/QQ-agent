@@ -214,12 +214,18 @@ export async function mcpTools(chatKey, signal) {
   const groups = await Promise.all(servers.filter(s => s.chats === 'allowed' || s.chats.includes(chatKey)).map(async server => {
     try {
       const items = await catalog(server, signal, false);
+      const authorized = () => {
+        try {
+          return isAccessibleChat(chatKey, getConfig()) && getConfig().tools?.enabled !== false &&
+            config().some(s => JSON.stringify(s) === JSON.stringify(server));
+        } catch { return false; }
+      };
       return items.map(t => ({
+        authorized,
         sandbox: server.sandbox,
         id: 'mcp_' + server.id + '_' + t.name, description: t.description, parameters: t.schema,
         execute(ctx, args) {
-          if (ctx.chatKey !== chatKey || !isAccessibleChat(chatKey, getConfig()) || getConfig().tools?.enabled === false ||
-              !config().some(s => JSON.stringify(s) === JSON.stringify(server))) {
+          if (ctx.chatKey !== chatKey || !authorized()) {
             return { isError: true, content: 'MCP 授权已变更' };
           }
           return invoke(server, t.name, args, ctx.signal, chatKey);
